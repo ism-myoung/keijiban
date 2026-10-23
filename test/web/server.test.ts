@@ -201,6 +201,21 @@ describe("errors", () => {
   });
 });
 
+describe("shutdown", () => {
+  it("createApp close() is idempotent and doesn't rely on DatabaseSync.isOpen", async () => {
+    const { thread } = board.newThread({ projectId: proj.id, identity: "a" }, "t", "x");
+    expect((await req(`/api/threads/${thread.id}`)).status).toBe(200); // opens the lookup connection
+    k.close();
+    k.close();
+  });
+
+  it("startWebServer close() is idempotent", async () => {
+    const s = await startWebServer({ port: 0, dbPath, quiet: true });
+    await Promise.all([s.close(), s.close()]);
+    await s.close();
+  });
+});
+
 describe("static UI", () => {
   it("returns a build hint when dist/web is missing", async () => {
     const res = await req("/");

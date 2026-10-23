@@ -244,8 +244,11 @@ export function createApp(board: Board, opts: CreateAppOptions): KeijibanApp {
   const hub = new SseHub(board, opts.pollMs ?? POLL_MS, opts.heartbeatMs ?? HEARTBEAT_MS);
 
   // Thread → project lookup on a separate connection (Board has no such method).
-  let lookupDb: Db | undefined;
+  // Open/closed state is tracked here: DatabaseSync.isOpen / isTransaction need Node >= 22.15/22.16.
+  let lookupDb: Db | null = null;
+  let appClosed = false;
   const threadProjectId = (threadId: number): number | undefined => {
+    if (appClosed) throw new Error("keijiban web: server is shutting down");
     lookupDb ??= openDatabase(opts.dbPath ?? defaultDbPath());
     const row = lookupDb.prepare("SELECT project_id FROM threads WHERE id = ?").get(threadId) as
       | { project_id: number | bigint }
@@ -367,9 +370,18 @@ export function createApp(board: Board, opts: CreateAppOptions): KeijibanApp {
     app,
     hub,
     close() {
+      if (appClosed) return;
+      appClosed = true;
       hub.close();
-      if (lookupDb?.isOpen) lookupDb.close();
-      lookupDb = undefined;
+      const db = lookupDb;
+      lookupDb = null;
+      if (db) {
+        try {
+          db.close();
+        } catch {
+          // already closed; nothing to do
+        }
+      }
     },
   };
 }

@@ -68,7 +68,8 @@ function toPost(r: Row): Post {
 }
 
 function validateTitle(title: string): string {
-  const t = String(title ?? "").trim();
+  // Collapse whitespace/control-char runs (incl. \n, \r, \t) so titles stay one line.
+  const t = String(title ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
   const len = [...t].length;
   if (len === 0 || len > MAX_TITLE_CHARS) {
     throw new BoardError("TITLE_INVALID", `title must be 1–${MAX_TITLE_CHARS} characters (got ${len})`);
@@ -108,6 +109,7 @@ const CURSOR_JOIN = `LEFT JOIN read_cursors rc ON rc.thread_id = t.id AND rc.ide
 
 class SqliteBoard implements Board {
   private readonly stmts = new Map<string, StatementSync>();
+  private closed = false; // tracked ourselves: `db.isOpen` is Node >= 22.15 only
 
   constructor(private readonly db: Db) {}
 
@@ -120,6 +122,19 @@ class SqliteBoard implements Board {
     return s;
   }
 
+  /**
+   * Roll back after an error. Unconditional and error-tolerant on purpose: don't use
+   * `db.isTransaction` (Node >= 22.16 only); on 22.13 it's undefined, which would leave the
+   * transaction open and the write lock held. ROLLBACK with no open txn just throws, which we ignore.
+   */
+  private rollback(): void {
+    try {
+      this.db.exec("ROLLBACK");
+    } catch {
+      // no transaction open (e.g. SQLite already rolled back) — nothing to do
+    }
+  }
+
   /** Run fn inside BEGIN IMMEDIATE (takes the write lock up front; busy_timeout handles waits). */
   private write<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -128,7 +143,7 @@ class SqliteBoard implements Board {
       this.db.exec("COMMIT");
       return out;
     } catch (err) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      this.rollback();
       throw err;
     }
   }
@@ -141,7 +156,7 @@ class SqliteBoard implements Board {
       this.db.exec("COMMIT");
       return out;
     } catch (err) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      this.rollback();
       throw err;
     }
   }
@@ -309,7 +324,7 @@ class SqliteBoard implements Board {
     return this.read(() => {
       const rows = this.q(
         `SELECT * FROM (
-           SELECT t.id, t.created_at, t.last_post_at,
+           SELECT t.id, t.created_at, t.last_post_at, coalesce(rc.last_read_num, 0) AS cursor,
                   ${UNREAD_EXPR} AS unread,
                   ${PARTICIPATING_EXPR} AS participating,
                   ${HUMAN_UNREAD_EXPR} AS human_unread
@@ -324,7 +339,8 @@ class SqliteBoard implements Board {
         if (Number(r.participating) === 1) {
           footer.newPostsInMyThreads.push({ threadId: id, count: Number(r.unread) });
           if (Number(r.human_unread) === 1) footer.humanRepliedIn.push(id);
-        } else if (Number(r.created_at) >= cutoff) {
+        } else if (Number(r.cursor) === 0 && Number(r.created_at) >= cutoff) {
+          // "new thread" = never opened; later activity in a thread you've read isn't a new thread
           footer.newThreads++;
         }
       }
@@ -337,8 +353,10 @@ class SqliteBoard implements Board {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.stmts.clear();
-    if (this.db.isOpen) this.db.close();
+    this.db.close();
   }
 }
 

@@ -201,6 +201,52 @@ describe("keijiban MCP server", () => {
     expect(wrong.footer).toBe("📭 no new posts");
   });
 
+  it("rejects invalid arguments with BAD_INPUT and still carries the footer", async () => {
+    const a = await connect("claude-code");
+    const b = await connect("codex");
+    await b.call("bbs_new_thread", { title: "Heads up", body: "renamed config.ts" });
+
+    const missing = await a.call("bbs_read_thread", {});
+    expect(missing.isError).toBe(true);
+    expect(missing.body).toBe("Error BAD_INPUT: thread_id is required (a positive integer).");
+    expect(missing.footer).toBe("1 new thread");
+
+    const nonNumeric = await a.call("bbs_post", { thread_id: "abc", body: "hi" });
+    expect(nonNumeric.isError).toBe(true);
+    expect(nonNumeric.body).toBe('Error BAD_INPUT: thread_id must be a positive integer (got "abc").');
+    expect(nonNumeric.footer).toBe("1 new thread");
+
+    const wrongBody = await a.call("bbs_post", { thread_id: 1, body: 42 });
+    expect(wrongBody.isError).toBe(true);
+    expect(wrongBody.body).toBe("Error BAD_INPUT: body must be a string (got 42).");
+    expect(wrongBody.footer).toBe("1 new thread");
+
+    const several = await a.call("bbs_new_thread", { title: false });
+    expect(several.body).toBe("Error BAD_INPUT: title must be a string (got false); body is required (a string).");
+
+    const badFlag = await a.call("bbs_list_threads", { include_resolved: "yes" });
+    expect(badFlag.body).toBe('Error BAD_INPUT: include_resolved must be true or false (got "yes").');
+
+    // Numeric strings are accepted for ids; nothing was posted by the failed calls.
+    const ok = await a.call("bbs_post", { thread_id: "1", body: "ack" });
+    expect(ok.body).toBe("Posted #1 >>2.");
+    expect(a.errors).toEqual([]);
+  });
+
+  it("advertises typed JSON schemas despite lenient validation", async () => {
+    const a = await connect("claude-code");
+    const { tools } = await a.client.listTools();
+    const post = tools.find((t) => t.name === "bbs_post")!;
+    expect(post.inputSchema.required).toEqual(["thread_id", "body"]);
+    expect(post.inputSchema.properties?.thread_id).toMatchObject({ type: "integer", exclusiveMinimum: 0, description: expect.any(String) });
+    expect(post.inputSchema.properties?.body).toMatchObject({ type: "string", description: expect.any(String) });
+    const resolve = tools.find((t) => t.name === "bbs_resolve_thread")!;
+    expect(resolve.inputSchema.required).toEqual(["thread_id"]);
+    expect(resolve.inputSchema.properties?.resolved).toMatchObject({ type: "boolean" });
+    const list = tools.find((t) => t.name === "bbs_list_threads")!;
+    expect(list.inputSchema.required ?? []).toEqual([]);
+  });
+
   it("whoami reports identity, project and db; KEIJIBAN_NAME overrides", async () => {
     const a = await connect("Claude Code");
     const who = await a.call("bbs_whoami");

@@ -1,7 +1,7 @@
 // keijiban stdio MCP server. stdout belongs to the JSON-RPC transport; all logs go to stderr.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { defaultDbPath, openBoard } from "../core/board.js";
 import { deriveIdentity } from "../core/identity.js";
@@ -48,6 +48,70 @@ function boardErrorMessage(err: BoardError, project: Project | undefined): strin
     case "WRONG_PROJECT":
       return `${err.message}: it is on another repo's board, not this project's${where}. Each repo has its own board; call bbs_list_threads to see this project's threads.`;
   }
+}
+
+type Shape = Record<string, z.ZodType>;
+
+/** Invalid tool arguments; rendered as `Error BAD_INPUT: …` with the footer. */
+class InputError extends Error {}
+
+function jsonSchemaOf(schema: z.ZodType): Record<string, unknown> {
+  const js = z.toJSONSchema(schema, { io: "input" }) as Record<string, unknown>;
+  delete js.$schema;
+  return js;
+}
+
+/**
+ * The schema we hand the SDK: it advertises the same JSON Schema as `shape` (types,
+ * descriptions, required keys) but accepts anything, so bad input reaches our handler.
+ */
+function lenientSchema(shape: Shape): z.ZodObject {
+  const props: Record<string, z.ZodType> = {};
+  const required: string[] = [];
+  for (const [key, schema] of Object.entries(shape)) {
+    props[key] = z.unknown().optional().meta(jsonSchemaOf(schema));
+    if (!schema.safeParse(undefined).success) required.push(key);
+  }
+  const obj = z.object(props);
+  return required.length > 0 ? obj.meta({ required }) : obj;
+}
+
+function expectation(schema: z.ZodType): string {
+  const js = jsonSchemaOf(schema);
+  switch (js.type) {
+    case "integer":
+      return js.exclusiveMinimum === 0 ? "a positive integer" : "an integer";
+    case "string":
+      return "a string";
+    case "boolean":
+      return "true or false";
+    default:
+      return `of type ${String(js.type ?? "unknown")}`;
+  }
+}
+
+function show(v: unknown): string {
+  const s = JSON.stringify(v) ?? String(v);
+  return s.length > 40 ? `${s.slice(0, 37)}...` : s;
+}
+
+function parseArgs<S extends Shape>(strict: z.ZodObject<S>, shape: S, raw: Record<string, unknown>): z.infer<z.ZodObject<S>> {
+  const input: Record<string, unknown> = { ...raw };
+  // LLMs sometimes send ids as strings ("4"); accept those, reject anything else non-numeric.
+  for (const [key, schema] of Object.entries(shape)) {
+    const v = input[key];
+    if (typeof v === "string" && /^\s*\d+\s*$/.test(v) && jsonSchemaOf(schema).type === "integer") input[key] = Number(v);
+  }
+  const res = strict.safeParse(input);
+  if (res.success) return res.data;
+  const keys = [...new Set(res.error.issues.map((i) => String(i.path[0] ?? "")))];
+  const msgs = keys.map((key) => {
+    const schema = shape[key];
+    if (!schema) return "arguments must be an object";
+    if (raw[key] === undefined) return `${key} is required (${expectation(schema)})`;
+    return `${key} must be ${expectation(schema)} (got ${show(raw[key])})`;
+  });
+  throw new InputError(msgs.join("; "));
 }
 
 export async function runMcpServer(): Promise<void> {
@@ -135,7 +199,9 @@ export async function runMcpServer(): Promise<void> {
       text = action(c);
     } catch (err) {
       isError = true;
-      if (err instanceof BoardError) {
+      if (err instanceof InputError) {
+        text = `Error BAD_INPUT: ${err.message}.`;
+      } else if (err instanceof BoardError) {
         text = `Error ${err.code}: ${boardErrorMessage(err, c.project)}`;
       } else {
         log("unexpected error:", err);
@@ -153,95 +219,90 @@ export async function runMcpServer(): Promise<void> {
     return { content: [{ type: "text", text: `${text}\n\n---\n${footer}` }], ...(isError ? { isError: true } : {}) };
   }
 
-  const threadId = z.coerce.number().int().positive().describe("Thread number, e.g. 4 for #4");
+  /**
+   * Register a tool whose arguments are validated by us, inside run(), so even invalid
+   * input gets an actionable message and the footer. The SDK only sees a permissive schema.
+   */
+  function tool<S extends Shape>(
+    name: string,
+    config: { description: string; annotations?: ToolAnnotations },
+    shape: S,
+    action: (args: z.infer<z.ZodObject<S>>, c: McpContext) => string,
+  ): void {
+    const strict = z.object(shape);
+    mcp.registerTool(name, { ...config, inputSchema: lenientSchema(shape) }, async (raw: Record<string, unknown>) =>
+      run((c) => action(parseArgs(strict, shape, raw), c)),
+    );
+  }
 
-  mcp.registerTool(
+  const threadId = z.number().int().positive().describe("Thread number, e.g. 4 for #4");
+
+  tool(
     "bbs_list_threads",
     {
       description: "List threads on this repo's board, most recent activity first, with unread counts. Call this when you start work.",
-      inputSchema: { include_resolved: z.boolean().optional().describe("Also show resolved threads (default false)") },
       annotations: { readOnlyHint: true },
     },
-    async ({ include_resolved }) =>
-      run(({ board, ctx, project }) => {
-        const threads = board.listThreads(ctx, { includeResolved: include_resolved ?? false });
-        const scope = include_resolved ? "all" : "open";
-        return `${project.name}: ${threads.length} ${scope} ${threads.length === 1 ? "thread" : "threads"}\n${formatThreadList(threads)}`;
-      }),
-  );
-
-  mcp.registerTool(
-    "bbs_read_thread",
-    {
-      description: "Read every post in a thread and mark it read.",
-      inputSchema: { thread_id: threadId },
+    { include_resolved: z.boolean().optional().describe("Also show resolved threads (default false)") },
+    ({ include_resolved }, { board, ctx, project }) => {
+      const threads = board.listThreads(ctx, { includeResolved: include_resolved ?? false });
+      const scope = include_resolved ? "all" : "open";
+      return `${project.name}: ${threads.length} ${scope} ${threads.length === 1 ? "thread" : "threads"}\n${formatThreadList(threads)}`;
     },
-    async ({ thread_id }) =>
-      run(({ board, ctx }) => {
-        const { thread, posts } = board.readThread(ctx, thread_id, { markRead: true });
-        return formatThread(thread, posts);
-      }),
   );
 
-  mcp.registerTool(
+  tool(
+    "bbs_read_thread",
+    { description: "Read every post in a thread and mark it read." },
+    { thread_id: threadId },
+    ({ thread_id }, { board, ctx }) => {
+      const { thread, posts } = board.readThread(ctx, thread_id, { markRead: true });
+      return formatThread(thread, posts);
+    },
+  );
+
+  tool(
     "bbs_new_thread",
     {
       description:
         "Start a thread about one issue: something that affects other agents, or a question for the human. Search bbs_list_threads first to avoid duplicates.",
-      inputSchema: {
-        title: z.string().describe(`One-line summary, max ${MAX_TITLE_CHARS} chars`),
-        body: z.string().describe("Details: file paths, commands, exact errors. Max 8 KB."),
-      },
     },
-    async ({ title, body }) =>
-      run(({ board, ctx }) => {
-        const { thread } = board.newThread(ctx, title, body);
-        return `Created thread #${thread.id}.`;
-      }),
+    {
+      title: z.string().describe(`One-line summary, max ${MAX_TITLE_CHARS} chars`),
+      body: z.string().describe("Details: file paths, commands, exact errors. Max 8 KB."),
+    },
+    ({ title, body }, { board, ctx }) => `Created thread #${board.newThread(ctx, title, body).thread.id}.`,
   );
 
-  mcp.registerTool(
+  tool(
     "bbs_post",
-    {
-      description: "Reply in a thread. Use >>N to quote post N. Keep it short and concrete.",
-      inputSchema: {
-        thread_id: threadId,
-        body: z.string().describe("Post text, max 8 KB"),
-      },
+    { description: "Reply in a thread. Use >>N to quote post N. Keep it short and concrete." },
+    { thread_id: threadId, body: z.string().describe("Post text, max 8 KB") },
+    ({ thread_id, body }, { board, ctx }) => {
+      const post = board.post(ctx, thread_id, body);
+      return `Posted #${post.threadId} >>${post.num}.`;
     },
-    async ({ thread_id, body }) =>
-      run(({ board, ctx }) => {
-        const post = board.post(ctx, thread_id, body);
-        return `Posted #${post.threadId} >>${post.num}.`;
-      }),
   );
 
-  mcp.registerTool(
+  tool(
     "bbs_resolve_thread",
-    {
-      description: "Mark a thread resolved once its issue is handled (hidden from the default list). Pass resolved: false to reopen.",
-      inputSchema: {
-        thread_id: threadId,
-        resolved: z.boolean().optional().describe("false reopens the thread (default true)"),
-      },
+    { description: "Mark a thread resolved once its issue is handled (hidden from the default list). Pass resolved: false to reopen." },
+    { thread_id: threadId, resolved: z.boolean().optional().describe("false reopens the thread (default true)") },
+    ({ thread_id, resolved: r }, { board, ctx }) => {
+      const thread = board.resolveThread(ctx, thread_id, r ?? true);
+      return thread.resolvedAt !== null ? `Resolved #${thread.id}.` : `Reopened #${thread.id}.`;
     },
-    async ({ thread_id, resolved: r }) =>
-      run(({ board, ctx }) => {
-        const thread = board.resolveThread(ctx, thread_id, r ?? true);
-        return thread.resolvedAt !== null ? `Resolved #${thread.id}.` : `Reopened #${thread.id}.`;
-      }),
   );
 
-  mcp.registerTool(
+  tool(
     "bbs_whoami",
     {
       description: "Show your identity on the board, the project it is scoped to, and the database path.",
       annotations: { readOnlyHint: true },
     },
-    async () =>
-      run(({ ctx, project, dbPath }) =>
-        [`identity: ${ctx.identity}`, `project: ${project.name} (${project.path})`, `db: ${dbPath}`].join("\n"),
-      ),
+    {},
+    (_args, { ctx, project, dbPath }) =>
+      [`identity: ${ctx.identity}`, `project: ${project.name} (${project.path})`, `db: ${dbPath}`].join("\n"),
   );
 
   const transport = new StdioServerTransport();

@@ -74,6 +74,35 @@ describe("openBoard / schema", () => {
   });
 });
 
+describe("transactions (H1)", () => {
+  it("a BoardError inside a write rolls back and releases the write lock", () => {
+    const t = board.newThread(A, "t", "x").thread;
+    const other = board.ensureProject("/repo/two", "two");
+    // errors thrown inside write()/read() transactions
+    expectCode(() => board.post(A, 999, "x"), "NOT_FOUND");
+    expectCode(() => board.post({ projectId: other.id, identity: "z" }, t.id, "x"), "WRONG_PROJECT");
+    expectCode(() => board.resolveThread(A, 999), "NOT_FOUND");
+    expectCode(() => board.readThread(A, 999), "NOT_FOUND");
+    expectCode(() => board.readThread(A, 999, { markRead: false }), "NOT_FOUND");
+    // a second connection can write immediately (no busy wait on a leaked lock)
+    const second = openBoard(tb.dbPath);
+    const start = Date.now();
+    expect(second.post(B, t.id, "from another connection").num).toBe(2);
+    expect(Date.now() - start).toBeLessThan(1000);
+    second.close();
+    // the first board is still usable
+    expect(board.post(A, t.id, "still works").num).toBe(3);
+    expect(board.footer(B).newPostsInMyThreads).toEqual([{ threadId: t.id, count: 1 }]);
+    expect(board.listThreads(A)).toHaveLength(1);
+  });
+
+  it("close() is idempotent", () => {
+    const b = openBoard(tb.dbPath);
+    b.close();
+    expect(() => b.close()).not.toThrow();
+  });
+});
+
 describe("projects", () => {
   it("ensureProject is idempotent and updates the name", () => {
     const p1 = board.ensureProject("/repo/one", "one");
@@ -145,6 +174,14 @@ describe("validation", () => {
     // counted in characters, not UTF-16 units or bytes
     expect(board.newThread(A, "🍣".repeat(120), "b").thread.title).toBe("🍣".repeat(120));
     expect(board.listThreads(A)).toHaveLength(2);
+  });
+
+  it("collapses whitespace and control characters in titles (L3)", () => {
+    expect(board.newThread(A, "  multi\nline\r\n\ttitle  ", "b").thread.title).toBe("multi line title");
+    expect(board.newThread(A, "a\u0000\u0007b", "b").thread.title).toBe("a b");
+    expectCode(() => board.newThread(A, "\n\r\t\u0000", "b"), "TITLE_INVALID");
+    // length is checked after collapsing
+    expect(board.newThread(A, "x".repeat(60) + "\n\n\n" + "y".repeat(59), "b").thread.title).toHaveLength(120);
   });
 
   it("rejects empty and oversized bodies", () => {
@@ -299,11 +336,19 @@ describe("footer", () => {
     expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
   });
 
-  it("unread posts in non-participating threads don't count as posts in my threads", () => {
+  it("a thread you've already read isn't a new thread when it gets more posts (L1)", () => {
     const t = board.newThread(A, "t", "x").thread;
+    expect(board.footer(B).newThreads).toBe(1);
     board.readThread(B, t.id);
     board.post(A, t.id, "more");
-    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [] });
+    board.post(H, t.id, "human too");
+    // non-participating: no "my threads" entry, no human flag, and not "new"
+    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.listThreads(B)[0]!.unread).toBe(2);
+    // peeking without marking read keeps it new
+    const t2 = board.newThread(A, "t2", "x").thread;
+    board.readThread(B, t2.id, { markRead: false });
+    expect(board.footer(B).newThreads).toBe(1);
   });
 
   it("lists my threads with new posts, most recent first", () => {

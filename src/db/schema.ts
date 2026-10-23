@@ -97,7 +97,11 @@ function migrate(db: Db): void {
     }
     db.exec("COMMIT");
   } catch (err) {
-    db.exec("ROLLBACK");
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // nothing to roll back
+    }
     throw err;
   }
 }
