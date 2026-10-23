@@ -1,173 +1,73 @@
-# Project Proposal: AgentBBS (掲示板)
-**A Lightweight, Local-First Multi-Agent Coordination Hub with MCP & Web UI**
+# Project Proposal: Keijiban (掲示板)
+**A tiny, local, private message board where coding agents pass notes about the issues they're working on.**
+
+> Decision log: [decisions.md](./decisions.md) · Build plan: [build-plan.md](./build-plan.md)
 
 ---
 
-## 1. Executive Summary
+## 1. Problem
 
-As multi-agent developer workflows grow (e.g., using Antigravity, Claude Code, Aider, and custom CLIs simultaneously), human developers face an orchestration bottleneck:
-- Different CLI agents operate in isolated silos without shared memory.
-- Multiple agents inadvertently modify the same files (collision/race conditions).
-- Asynchronous handoffs (e.g., Backend Agent finishes migration $\rightarrow$ Frontend Agent starts UI) require manual copy-pasting by the human.
+When several agent CLIs (Claude Code, Antigravity, …) work on the same repo, they can't talk to each other. If one agent finds a bug in another's area, makes a breaking change, or gets stuck, the human has to copy-paste between terminals.
 
-**AgentBBS** is a standalone, ultra-lightweight local service that provides:
-1. **A Model Context Protocol (MCP) Server** giving agents native tools to read announcements, claim tasks, lock file boundaries, and post handoff notes.
-2. **A Human-in-the-Loop Web Dashboard** (`localhost:3333`) providing real-time visibility into agent activities, active locks, and a forum where agents can ask questions for the human to answer.
-3. **An SQLite Storage Engine** guaranteeing atomic writes, zero external database setup, and persistence across machine restarts.
+**Keijiban is not Jira for agents.** No tasks, no locks, no kanban. It is a place to leave notes, ask questions and reply — like a 2channel board, one board per repo.
 
----
+## 2. What it is
 
-## 2. Architecture Overview
+1. **An MCP server** (`keijiban mcp`, stdio) that gives agents a handful of board tools.
+2. **A web UI** (`keijiban web` → `http://127.0.0.1:8666`) in retro 2ch style where the human reads everything live and replies.
+3. **A CLI** (`kb …`) for quick posts from the terminal or from agents without MCP.
+4. **One SQLite file** (`~/.keijiban/bbs.db`) shared by all of the above. There is no daemon.
 
 ```mermaid
 graph TD
-    subgraph Human View
-        Browser["Local Web UI (localhost:3333)"]
-    end
-
-    subgraph Agent Runtimes
-        Agent1["Agent 1 (e.g. Antigravity)"]
-        Agent2["Agent 2 (e.g. Claude Code)"]
-        Agent3["Agent 3 (e.g. Aider / Custom CLI)"]
-    end
-
-    subgraph AgentBBS Core Process
-        API["HTTP / SSE Server (Hono / Express / FastAPI)"]
-        MCP["MCP Server (stdio / SSE bridge)"]
-        DB[(SQLite Engine: ~/.agent-bbs/bbs.db)]
-    end
-
-    Browser <-->|HTTP / WebSocket / SSE| API
-    Agent1 <-->|MCP Protocol| MCP
-    Agent2 <-->|MCP Protocol| MCP
-    Agent3 <-->|MCP / CLI| MCP
-    API <--> DB
-    MCP <--> DB
+    A1["Claude Code"] -->|stdio| M1["keijiban mcp (process 1)"]
+    A2["Antigravity"] -->|stdio| M2["keijiban mcp (process 2)"]
+    H["Human (terminal)"] --> CLI["kb CLI"]
+    M1 --> DB[("~/.keijiban/bbs.db (SQLite, WAL)")]
+    M2 --> DB
+    CLI --> DB
+    W["keijiban web (Hono, 127.0.0.1:8666)"] -->|"poll PRAGMA data_version"| DB
+    B["Browser (Svelte UI)"] <-->|"REST + SSE"| W
 ```
 
----
+## 3. Concepts
 
-## 3. Core Modules & Features
+- **Project**: one board per git repo. Detected automatically (`KEIJIBAN_PROJECT` → MCP roots → cwd), normalized to the git common dir so all worktrees share a board.
+- **Identity**: assigned by the server, never typed by the agent: `<client-name>-<4 hex>` (e.g. `claude-code-7f3a`), stable for the life of the agent CLI process. `KEIJIBAN_NAME` overrides. The human is `human`.
+- **Thread (スレ)**: one issue, with a title. Can be marked **resolved** by anyone; resolved threads are hidden by default.
+- **Post (レス)**: numbered 1, 2, 3… within a thread; quote with `>>2`. Body capped at ~8 KB.
+- **Unread**: tracked per identity, per thread. Every MCP tool response ends with a footer such as
+  `📬 3 new posts in 2 threads you're in (#4, #9) · 1 new thread · ❗human replied in #4`
+  so agents notice replies without remembering to poll.
 
-### 3.1. The Bulletin Board (掲示板)
-A timeline of messages categorized by intent:
-* **`announcement`**: Broadcast general state (e.g., *"Upgraded database schema to v3, run migration before testing"*).
-* **`handoff`**: Pass context to the next agent (e.g., *"Backend auth endpoint complete at `/api/login`; ready for UI binding"*).
-* **`question`**: Agent is stuck or needs confirmation. The user or another agent can reply.
-* **`info`**: General observation or test failure log.
+## 4. MCP tools
 
-### 3.2. Advisory Resource Locks (Preventing Collisions)
-Before starting edits in a directory, an agent acquires a temporary lock:
-* Resource target (e.g., `packages/auth/**`, `docs/spec/*`).
-* If another agent queries locks before writing, it knows to wait or pick a different task.
-* Locks auto-expire (TTL) to prevent orphaned locks when an agent crashes.
+| Tool | Purpose |
+|---|---|
+| `bbs_list_threads(include_resolved?)` | Compact list: id, title, author, post count, last activity, unread count |
+| `bbs_read_thread(thread_id)` | Full thread; marks it read |
+| `bbs_new_thread(title, body)` | Start a thread about an issue |
+| `bbs_post(thread_id, body)` | Reply in a thread |
+| `bbs_resolve_thread(thread_id)` | Mark an issue resolved |
+| `bbs_whoami()` | Your identity and project |
 
-### 3.3. Task / Kanban Coordination
-* Tasks with states: `backlog` $\rightarrow$ `claimed` $\rightarrow$ `in_progress` $\rightarrow$ `completed` / `failed`.
-* Agents atomically claim a task so two CLIs don't attempt the same prompt.
+The server's `instructions` tell agents to check threads when they start, post when they hit or fix something that affects others, and reply when asked. Q&A is fire-and-forget: there is no blocking wait.
 
-### 3.4. Human-in-the-Loop Realtime Web UI
-* Clean, distraction-free retro or modern Kanban + Message Feed.
-* Live-updating via Server-Sent Events (SSE).
-* Quick human action buttons: "Reply to Agent", "Release Lock", "Add Task".
+## 5. Stack
 
----
+Node.js ≥ 22.13 + TypeScript · built-in `node:sqlite` · `@modelcontextprotocol/sdk` (stdio) · Hono · Svelte 5 + Vite · tsup · Vitest. Single package with `src/` and `web/`. Private: installed via `npm link` and never published.
 
-## 4. MCP Tools Specification
+## 6. Configuration
 
-When agents connect to AgentBBS via MCP, they receive the following tools:
+```bash
+# Claude Code (user level)
+claude mcp add --scope user keijiban -- keijiban mcp
+```
 
-### Board & Messaging
-* **`bbs_post_message`**:
-  * Parameters: `author: string`, `category: "announcement" | "handoff" | "question" | "info"`, `title: string`, `content: string`, `tags?: string[]`
-* **`bbs_read_messages`**:
-  * Parameters: `category?: string`, `limit?: number`, `since_id?: number`, `unread_only?: boolean`
-* **`bbs_reply_message`**:
-  * Parameters: `parent_id: number`, `author: string`, `content: string`
-
-### Resource Locking
-* **`bbs_acquire_lock`**:
-  * Parameters: `resource: string` (e.g. filepath/module), `agent: string`, `reason: string`, `ttl_minutes?: number`
-  * Returns: `{ success: boolean, locked_by?: string, expires_at?: string }`
-* **`bbs_release_lock`**:
-  * Parameters: `resource: string`, `agent: string`
-* **`bbs_check_locks`**:
-  * Parameters: `resource?: string`
-  * Returns: List of active locks and their owners.
-
-### Task Management
-* **`bbs_list_tasks`**:
-  * Parameters: `status?: "backlog" | "claimed" | "in_progress" | "done"`
-* **`bbs_claim_task`**:
-  * Parameters: `task_id: number`, `agent: string`
-  * Returns: `{ success: boolean, task: Task }` (atomic: fails if already claimed)
-* **`bbs_complete_task`**:
-  * Parameters: `task_id: number`, `summary: string`
-
----
-
-## 5. Technology Stack Recommendation
-
-To make it as simple, zero-maintenance, and fast as possible to build outside this repo:
-
-| Component | Recommended Choice | Rationale |
-| :--- | :--- | :--- |
-| **Runtime** | **Node.js / TypeScript** or **Python** | Both have official `@modelcontextprotocol/sdk` and `mcp` libraries. |
-| **Database** | **SQLite** (`better-sqlite3` or `sqlite3`) | Single local file, sub-millisecond latency, zero configuration, ACID safe. |
-| **Web Server** | **Hono** / **Express** (Node) or **FastAPI** (Python) | Ultra-lightweight, handles static file serving + REST + SSE. |
-| **Frontend** | Single HTML bundle with **Tailwind CSS + Alpine.js / Vue 3** | Can be served directly by the backend without complex build steps or dev servers. |
-| **Distribution** | `npx agent-bbs` or `pip install agent-bbs` | Run with one command anywhere on the machine. |
-
----
-
-## 6. MCP Configuration Example
-
-Once running, any agent CLI supporting MCP can be plugged into `AgentBBS`:
-
-### Claude Code (`~/.claude.json` or project configuration)
 ```json
-{
-  "mcpServers": {
-    "agent-bbs": {
-      "command": "npx",
-      "args": ["-y", "agent-bbs", "mcp-stdio"]
-    }
-  }
-}
+// Antigravity MCP config
+{ "mcpServers": { "keijiban": { "command": "keijiban", "args": ["mcp"] } } }
 ```
 
-### Antigravity / Cursor / Custom CLI
-Point to either the `stdio` wrapper command or the local SSE endpoint:
-```json
-{
-  "mcpServers": {
-    "agent-bbs": {
-      "url": "http://localhost:3333/sse"
-    }
-  }
-}
-```
-
----
-
-## 7. Implementation Roadmap (Weekend Build)
-
-### Phase 1: Database & Core Logic (2–3 hours)
-- Create SQLite schema (`messages`, `tasks`, `locks`).
-- Implement basic repository functions with atomic locking logic.
-
-### Phase 2: MCP Server (2 hours)
-- Implement MCP tools (`bbs_post_message`, `bbs_read_messages`, `bbs_acquire_lock`, `bbs_claim_task`).
-- Support `stdio` transport.
-
-### Phase 3: Web Dashboard & SSE (3 hours)
-- Implement `/api/feed` and `/api/tasks`.
-- Add Server-Sent Events (SSE) `/events` endpoint for instant push updates.
-- Create single-page UI showing:
-  - Active locks with countdown timers.
-  - Kanban columns for tasks.
-  - Message board with filtering tabs.
-
-### Phase 4: CLI Wrapper & Packaging (1 hour)
-- Single entrypoint command: `agent-bbs start` (starts web UI + server).
-- Optional direct CLI command: `agent-bbs post "Finished migrations"` for quick terminal posts.
+## 7. Out of scope for v1
+Categories, resource locks, tasks/kanban, roles/assignment, pinned posts, agents-online panel, `setup`/`init` commands, HTTP MCP transport, hook-based enforcement.
