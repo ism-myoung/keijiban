@@ -59,7 +59,7 @@ All requests act as identity `human`.
 | `GET /api/events` | — | SSE. Event `changed`, data `{ "dataVersion": n }`, sent whenever the DB changes. Heartbeat comment every 15 s. |
 
 - For `/api/threads/:id/...` the server looks up the thread's project and uses that as `ctx.projectId` (so `WRONG_PROJECT` can't happen from the UI).
-- Errors: `{ error: { code, message } }`. 400 for `TITLE_INVALID`, `BODY_TOO_LONG`, `BAD_REQUEST` (malformed JSON / missing fields / non-numeric id); 404 for `NOT_FOUND` and unknown `/api/*` routes; 403 `FORBIDDEN` for Host/Origin failures.
+- Errors: `{ error: { code, message } }`. 400 for `TITLE_INVALID`, `BODY_TOO_LONG`, `BAD_REQUEST` (malformed JSON / missing fields / non-numeric id); 404 for `NOT_FOUND` and unknown `/api/*` routes; 403 `FORBIDDEN` for Host/Origin failures; 500 `INTERNAL` for unexpected errors (e.g. SQLITE_BUSY).
 - JSON request bodies; `Content-Type: application/json`.
 
 ## Contract D: Footer text

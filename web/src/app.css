@@ -1,0 +1,122 @@
+:root {
+  --font: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "MS Gothic", "Osaka-Mono", monospace;
+  --bg: #efefef;
+  --panel: #f0e0d6;
+  --panel-2: #e8d3c4;
+  --text: #111;
+  --muted: #6a6a6a;
+  --link: #0000ee;
+  --link-visited: #551a8b;
+  --title: #cc0000;
+  --border: #c9b2a2;
+  --code-bg: #e2cfc1;
+  --green: #5f7f15;
+  --human-bg: #fff4c8;
+  --human-border: #d4a017;
+  --human-name: #b00060;
+  --flash: #ffe066;
+  --fresh: #fff7a8;
+  --badge: #cc0000;
+  --badge-text: #fff;
+  --ok: #2f7d32;
+  --error-bg: #ffe3e3;
+  --error-text: #8a0000;
+  --input-bg: #fff;
+  --name-l: 32%;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #17171c;
+  --panel: #22222a;
+  --panel-2: #2b2b35;
+  --text: #ddd;
+  --muted: #9a9aa5;
+  --link: #8ab4ff;
+  --link-visited: #c39bff;
+  --title: #ff7b72;
+  --border: #3b3b47;
+  --code-bg: #33333f;
+  --green: #a3c95f;
+  --human-bg: #3a3320;
+  --human-border: #c9a227;
+  --human-name: #ff8fc7;
+  --flash: #6b5a12;
+  --fresh: #3f3b1a;
+  --badge: #e5484d;
+  --badge-text: #fff;
+  --ok: #6fcf73;
+  --error-bg: #4a1f22;
+  --error-text: #ffb3b3;
+  --input-bg: #1c1c22;
+  --name-l: 70%;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+a { color: var(--link); }
+a:visited { color: var(--link-visited); }
+
+button, input, select, textarea {
+  font: inherit;
+  color: var(--text);
+}
+
+button {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  padding: 1px 8px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { filter: brightness(1.06); }
+button:disabled { opacity: 0.55; cursor: default; }
+
+input[type="text"], textarea, select {
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  padding: 3px 5px;
+}
+
+code {
+  font-family: var(--font);
+  background: var(--code-bg);
+  padding: 0 3px;
+  border-radius: 2px;
+}
+
+.muted { color: var(--muted); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.error {
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid currentColor;
+  padding: 3px 6px;
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  margin: 8px 0;
+}

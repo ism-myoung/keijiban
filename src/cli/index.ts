@@ -1,9 +1,5 @@
-// STUB (Gate 0). J5 replaces this with the real commander program.
-import { Command } from "commander";
-import { runMcpServer } from "../mcp/server.js";
-import { startWebServer } from "../web/server.js";
+// Entry point for `keijiban` / `kb` (bundled by tsup to dist/cli.js).
+import { run } from "./program.js";
 
-const program = new Command("keijiban");
-program.command("mcp").action(() => runMcpServer());
-program.command("web").action(async () => { await startWebServer(); });
-await program.parseAsync();
+// Set exitCode rather than calling process.exit so piped stdout is fully flushed.
+process.exitCode = await run(process.argv);

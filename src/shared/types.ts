@@ -45,4 +45,4 @@ export interface Board {
 }
 
 // Contract C error body.
-export interface ApiError { error: { code: BoardErrorCode | "BAD_REQUEST" | "FORBIDDEN"; message: string } }
+export interface ApiError { error: { code: BoardErrorCode | "BAD_REQUEST" | "FORBIDDEN" | "INTERNAL"; message: string } }

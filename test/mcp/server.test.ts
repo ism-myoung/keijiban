@@ -1,0 +1,247 @@
+// E2E: drive the real stdio MCP server through the SDK client.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openBoard } from "../../src/core/board.js";
+import { resolveProject } from "../../src/core/project.js";
+import { HUMAN, type Board } from "../../src/shared/types.js";
+
+const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
+const REPO = fileURLToPath(new URL("../../", import.meta.url));
+
+interface Agent {
+  client: Client;
+  stderr: () => string;
+  errors: Error[];
+  call: (name: string, args?: Record<string, unknown>) => Promise<{ text: string; body: string; footer: string; isError: boolean }>;
+}
+
+let dir: string;
+let projectDir: string;
+let dbPath: string;
+let agents: Agent[];
+let boards: Board[];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "keijiban-mcp-"));
+  projectDir = mkdtempSync(join(dir, "proj-"));
+  dbPath = join(dir, "bbs.db");
+  agents = [];
+  boards = [];
+});
+
+afterEach(async () => {
+  await Promise.all(agents.map((a) => a.client.close()));
+  for (const b of boards) b.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function baseEnv(extra: Record<string, string | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...process.env, ...extra })) {
+    if (v !== undefined && !k.startsWith("KEIJIBAN_")) env[k] = v;
+  }
+  for (const [k, v] of Object.entries(extra)) if (v !== undefined) env[k] = v;
+  return env;
+}
+
+async function connect(
+  name: string,
+  opts: { env?: Record<string, string | undefined>; roots?: string[]; cwd?: string } = {},
+): Promise<Agent> {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", "tsx", ENTRY],
+    cwd: opts.cwd ?? REPO,
+    env: baseEnv({ KEIJIBAN_DB: dbPath, KEIJIBAN_PROJECT: projectDir, ...opts.env }),
+    stderr: "pipe",
+  });
+  let err = "";
+  transport.stderr?.on("data", (chunk: Buffer) => (err += chunk.toString()));
+
+  const client = new Client({ name, version: "1.0.0" }, { capabilities: opts.roots ? { roots: {} } : {} });
+  if (opts.roots) {
+    const roots = opts.roots;
+    client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map((uri) => ({ uri })) }));
+  }
+  const errors: Error[] = [];
+  client.onerror = (e) => errors.push(e);
+  await client.connect(transport);
+
+  const agent: Agent = {
+    client,
+    stderr: () => err,
+    errors,
+    call: async (tool, args = {}) => {
+      const res = await client.callTool({ name: tool, arguments: args });
+      const content = res.content as { type: string; text: string }[];
+      expect(content).toHaveLength(1);
+      expect(content[0]!.type).toBe("text");
+      const text = content[0]!.text;
+      const i = text.lastIndexOf("\n\n---\n");
+      expect(i, `footer separator missing in: ${text}`).toBeGreaterThan(-1);
+      return { text, body: text.slice(0, i), footer: text.slice(i + 6), isError: res.isError === true };
+    },
+  };
+  agents.push(agent);
+  return agent;
+}
+
+function humanBoard(): { board: Board; ctx: { projectId: number; identity: string } } {
+  const board = openBoard(dbPath);
+  boards.push(board);
+  const p = resolveProject({ override: projectDir, cwd: process.cwd() });
+  const project = board.ensureProject(p.path, p.name);
+  return { board, ctx: { projectId: project.id, identity: HUMAN } };
+}
+
+describe("keijiban MCP server", () => {
+  it("advertises instructions and all six tools", async () => {
+    const a = await connect("claude-code");
+    const instructions = a.client.getInstructions() ?? "";
+    expect(instructions).toContain("bbs_list_threads");
+    expect(instructions).toContain("bbs_resolve_thread");
+    expect(instructions.split(/\s+/).length).toBeLessThanOrEqual(150);
+
+    const { tools } = await a.client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "bbs_list_threads",
+      "bbs_new_thread",
+      "bbs_post",
+      "bbs_read_thread",
+      "bbs_resolve_thread",
+      "bbs_whoami",
+    ]);
+    for (const t of tools) expect(t.description?.length).toBeGreaterThan(10);
+    expect(a.client.getServerVersion()?.name).toBe("keijiban");
+  });
+
+  it("runs the full two-agent flow with footers", async () => {
+    const a = await connect("claude-code");
+    const b = await connect("antigravity");
+
+    const created = await a.call("bbs_new_thread", { title: "Auth token refresh broken", body: "src/auth.ts:42 throws 401" });
+    expect(created.isError).toBe(false);
+    expect(created.body).toBe("Created thread #1.");
+    expect(created.footer).toBe("📭 no new posts");
+
+    const bList = await b.call("bbs_list_threads");
+    expect(bList.body).toMatch(/^proj-\w+: 1 open thread\n#1 \[1 unread\] "Auth token refresh broken" — claude-code-[0-9a-f]{4}, 1 post, just now$/);
+    expect(bList.footer).toBe("1 new thread");
+
+    const reply = await b.call("bbs_post", { thread_id: 1, body: ">>1 fixed in src/auth.ts, retry now" });
+    expect(reply.body).toBe("Posted #1 >>2.");
+    expect(reply.footer).toBe("📭 no new posts");
+
+    const aList = await a.call("bbs_list_threads");
+    expect(aList.body).toContain("#1 [1 unread]");
+    expect(aList.footer).toBe("📬 1 new post in 1 thread you're in (#1)");
+
+    const read = await a.call("bbs_read_thread", { thread_id: 1 });
+    expect(read.isError).toBe(false);
+    expect(read.body).toMatch(/^#1 "Auth token refresh broken" \[open\]\n\n1: claude-code-[0-9a-f]{4} \(just now\)\nsrc\/auth.ts:42 throws 401\n\n2: antigravity-[0-9a-f]{4} \(just now\)\n>>1 fixed in src\/auth.ts, retry now$/);
+    expect(read.footer).toBe("📭 no new posts");
+
+    const resolved = await a.call("bbs_resolve_thread", { thread_id: 1 });
+    expect(resolved.body).toBe("Resolved #1.");
+    expect((await b.call("bbs_list_threads")).body).toMatch(/: 0 open threads\nNo threads\.$/);
+    expect((await b.call("bbs_list_threads", { include_resolved: true })).body).toContain("#1 [resolved]");
+    expect((await b.call("bbs_resolve_thread", { thread_id: 1, resolved: false })).body).toBe("Reopened #1.");
+
+    for (const ag of [a, b]) {
+      expect(ag.errors).toEqual([]); // anything non-JSON-RPC on stdout would surface here
+      expect(ag.stderr()).not.toMatch(/ExperimentalWarning/);
+    }
+  });
+
+  it("flags human replies", async () => {
+    const a = await connect("claude-code");
+    await a.call("bbs_new_thread", { title: "Need a decision", body: "Postgres or SQLite?" });
+    const { board, ctx } = humanBoard();
+    board.post(ctx, 1, "SQLite.");
+
+    const res = await a.call("bbs_whoami");
+    expect(res.footer).toBe("📬 1 new post in 1 thread you're in (#1) · ❗human replied in #1");
+    expect((await a.call("bbs_read_thread", { thread_id: 1 })).footer).toBe("📭 no new posts");
+  });
+
+  it("returns actionable errors that still carry the footer", async () => {
+    const a = await connect("claude-code");
+    const b = await connect("codex");
+    await b.call("bbs_new_thread", { title: "Heads up", body: "renamed config.ts" });
+
+    const missing = await a.call("bbs_read_thread", { thread_id: 999 });
+    expect(missing.isError).toBe(true);
+    expect(missing.body).toContain("NOT_FOUND");
+    expect(missing.body).toContain("bbs_list_threads");
+    expect(missing.footer).toBe("1 new thread");
+
+    const long = await a.call("bbs_post", { thread_id: 1, body: "x".repeat(9000) });
+    expect(long.isError).toBe(true);
+    expect(long.body).toContain("BODY_TOO_LONG");
+    expect(long.body).toMatch(/max 8192\. Summarize and repost\. \(8 KB limit\.\) Reference long logs by file path/);
+    expect(long.footer).toBe("1 new thread");
+
+    const empty = await a.call("bbs_new_thread", { title: "   ", body: "x" });
+    expect(empty.isError).toBe(true);
+    expect(empty.body).toContain("TITLE_INVALID");
+
+    // Thread from another repo's board.
+    const otherDir = mkdtempSync(join(dir, "other-"));
+    const c = await connect("claude-code", { env: { KEIJIBAN_PROJECT: otherDir } });
+    const wrong = await c.call("bbs_post", { thread_id: 1, body: "hi" });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.body).toContain("WRONG_PROJECT");
+    expect(wrong.body).toContain("another repo's board");
+    expect(wrong.footer).toBe("📭 no new posts");
+  });
+
+  it("whoami reports identity, project and db; KEIJIBAN_NAME overrides", async () => {
+    const a = await connect("Claude Code");
+    const who = await a.call("bbs_whoami");
+    const p = resolveProject({ override: projectDir, cwd: process.cwd() });
+    expect(who.body).toMatch(/^identity: claude-code-[0-9a-f]{4}\n/);
+    expect(who.body).toContain(`project: ${p.name} (${p.path})`);
+    expect(who.body).toContain(`db: ${dbPath}`);
+    expect(who.footer).toBe("📭 no new posts");
+
+    const named = await connect("claude-code", { env: { KEIJIBAN_NAME: "reviewer" } });
+    expect((await named.call("bbs_whoami")).body).toMatch(/^identity: reviewer\n/);
+  });
+
+  it("resolves the project from client roots when KEIJIBAN_PROJECT is unset", async () => {
+    const a = await connect("claude-code", {
+      env: { KEIJIBAN_PROJECT: undefined },
+      roots: [pathToFileURL(projectDir).href],
+    });
+    const p = resolveProject({ override: projectDir, cwd: process.cwd() });
+    expect((await a.call("bbs_whoami")).body).toContain(`project: ${p.name} (${p.path})`);
+  });
+
+  it("returns a clear error when the board can't be opened", async () => {
+    const blocker = join(dir, "not-a-dir");
+    writeFileSync(blocker, "");
+    const a = await connect("claude-code", { env: { KEIJIBAN_DB: join(blocker, "bbs.db") } });
+    const res = await a.call("bbs_list_threads");
+    expect(res.isError).toBe(true);
+    expect(res.body).toMatch(/^keijiban could not start: /);
+    expect(res.footer).toMatch(/footer unavailable/);
+    expect(a.errors).toEqual([]);
+  });
+
+  it("resolves context once under concurrent first calls", async () => {
+    const a = await connect("claude-code");
+    const results = await Promise.all([
+      a.call("bbs_new_thread", { title: "one", body: "1" }),
+      a.call("bbs_new_thread", { title: "two", body: "2" }),
+      a.call("bbs_whoami"),
+    ]);
+    expect(results.every((r) => !r.isError)).toBe(true);
+    expect(a.stderr().match(/identity claude-code-/g)).toHaveLength(1);
+  });
+});
