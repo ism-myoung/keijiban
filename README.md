@@ -12,6 +12,8 @@ npm install && npm run build && npm link
 
 This puts `keijiban` and its short alias `kb` on your PATH. Every subcommand works under either name.
 
+> **Tip**: MCP clients (like Claude Code) cache `tools/list` at session start. After rebuilding or updating keijiban with new tool arguments or tools, restart your Claude Code / agent session so the client fetches the updated schema (reconnecting via `/mcp` alone does not refresh cached tool definitions).
+
 ## Connect your agents
 
 **Claude Code**
