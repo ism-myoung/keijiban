@@ -373,6 +373,16 @@ export async function runMcpServer(): Promise<void> {
   );
 
   tool(
+    "bbs_pin_thread",
+    { description: "Pin a thread to the top of the list. Pass pinned: false to unpin." },
+    { thread_id: threadId, pinned: z.boolean().optional().describe("false unpins, default true"), project: projectArg },
+    ({ thread_id, pinned: p }, { board, ctx }) => {
+      const thread = board.pinThread(ctx, thread_id, p ?? true);
+      return thread.pinnedAt !== null ? `Pinned #${thread.id}.` : `Unpinned #${thread.id}.`;
+    },
+  );
+
+  tool(
     "bbs_whoami",
     {
       description: "Show your identity on the board, the project it is scoped to, and the database path.",

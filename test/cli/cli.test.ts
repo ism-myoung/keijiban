@@ -119,6 +119,12 @@ describe("kb board commands", () => {
     const reopened = json<Thread>(["resolve", "1", "--reopen"]);
     expect(reopened.resolvedAt).toBeNull();
 
+    const pinned = json<Thread>(["pin", "1"]);
+    expect(pinned.pinnedAt).toBeTypeOf("number");
+
+    const unpinned = json<Thread>(["unpin", "1"]);
+    expect(unpinned.pinnedAt).toBeNull();
+
     const who = json<{ identity: string; project: { path: string; name: string }; dbPath: string }>(["whoami"]);
     expect(who.identity).toBe("human");
     expect(who.project.path).toBe(realpathSync(projectDir));
@@ -155,6 +161,44 @@ describe("kb board commands", () => {
     expect(r.stdout).toContain(`db:       ${dbPath}`);
     expect(r.stdout).toContain("\n---\n");
   });
+
+  it("pin → threads ([pinned]) → read ([pinned]) → unpin", () => {
+    kb(["new", "First thread", "content"]);
+    let r = kb(["pin", "1"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('pinned #1 "First thread"');
+
+    r = kb(["threads"]);
+    expect(r.stdout).toContain('#1 [pinned] "First thread"');
+
+    r = kb(["read", "1"]);
+    expect(r.stdout).toContain('#1 [pinned] "First thread" [open]');
+
+    r = kb(["unpin", "1"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('unpinned #1 "First thread"');
+
+    r = kb(["threads"]);
+    expect(r.stdout).not.toContain("[pinned]");
+    expect(r.stdout).toContain('#1 "First thread"');
+  });
+
+  it("pinned threads appear first in threads list even when older", () => {
+    kb(["new", "Thread 1", "old content"]);
+    kb(["new", "Thread 2", "newer content"]);
+    // Without pin, Thread 2 is first
+    let r = kb(["threads"]);
+    const linesBefore = r.stdout.split("\n");
+    expect(linesBefore[0]).toContain("Thread 2");
+    expect(linesBefore[1]).toContain("Thread 1");
+
+    // Pin Thread 1: now Thread 1 is first
+    kb(["pin", "1"]);
+    r = kb(["threads"]);
+    const linesAfter = r.stdout.split("\n");
+    expect(linesAfter[0]).toContain('#1 [pinned] "Thread 1"');
+    expect(linesAfter[1]).toContain('#2 "Thread 2"');
+  });
 });
 
 describe("exit codes", () => {
@@ -163,6 +207,8 @@ describe("exit codes", () => {
     expect(r.code).toBe(1);
     expect(r.stdout).toBe("");
     expect(r.stderr).toContain("error [NOT_FOUND]: thread #42 not found");
+    expect(kb(["pin", "42"]).code).toBe(1);
+    expect(kb(["unpin", "42"]).code).toBe(1);
   });
 
   it("1 for a body that is too long or empty", () => {
@@ -186,6 +232,12 @@ describe("exit codes", () => {
     expect(kb(["read", "abc"]).code).toBe(2);
     expect(kb(["read", "0"]).code).toBe(2);
     expect(kb(["read"]).code).toBe(2);
+    expect(kb(["pin", "abc"]).code).toBe(2);
+    expect(kb(["pin", "0"]).code).toBe(2);
+    expect(kb(["pin"]).code).toBe(2);
+    expect(kb(["unpin", "abc"]).code).toBe(2);
+    expect(kb(["unpin", "0"]).code).toBe(2);
+    expect(kb(["unpin"]).code).toBe(2);
     expect(kb(["new"]).code).toBe(2);
     expect(kb(["bogus"]).code).toBe(2);
     expect(kb(["threads", "--nope"]).code).toBe(2);

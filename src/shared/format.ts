@@ -27,10 +27,11 @@ export function formatFooter(f: Footer): string {
 
 // `#4 [3 unread] "Auth token refresh broken" — claude-code-7f3a, 5 posts, 12m ago`
 export function formatThreadRow(t: ThreadSummary, now = Date.now()): string {
+  const pinned = t.pinnedAt !== null ? " [pinned]" : "";
   const unread = t.unread > 0 ? ` [${t.unread} unread]` : "";
   const resolved = t.resolvedAt !== null ? " [resolved]" : "";
   const posts = `${t.postCount} ${t.postCount === 1 ? "post" : "posts"}`;
-  return `#${t.id}${unread}${resolved} "${t.title}" — ${t.author}, ${posts}, ${relativeTime(t.lastPostAt, now)}`;
+  return `#${t.id}${pinned}${unread}${resolved} "${t.title}" — ${t.author}, ${posts}, ${relativeTime(t.lastPostAt, now)}`;
 }
 
 export function formatThreadList(threads: ThreadSummary[], now = Date.now()): string {
@@ -43,9 +44,10 @@ export function formatPost(p: Post, now = Date.now()): string {
 }
 
 export function formatThread(thread: Thread, posts: Post[], now = Date.now()): string {
+  const pinned = thread.pinnedAt !== null ? " [pinned]" : "";
   const status = thread.resolvedAt !== null
     ? `resolved by ${thread.resolvedBy ?? "?"} ${relativeTime(thread.resolvedAt, now)}`
     : "open";
-  const head = `#${thread.id} "${thread.title}" [${status}]`;
+  const head = `#${thread.id}${pinned} "${thread.title}" [${status}]`;
   return [head, ...posts.map((p) => formatPost(p, now))].join("\n\n");
 }

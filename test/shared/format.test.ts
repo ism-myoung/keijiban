@@ -6,6 +6,7 @@ const now = 1_800_000_000_000;
 const thread: Thread = {
   id: 4, projectId: 1, title: "Auth token refresh broken", author: "claude-code-7f3a",
   createdAt: now - 3_600_000, lastPostAt: now - 12 * 60_000, postCount: 5, resolvedAt: null, resolvedBy: null,
+  pinnedAt: null,
 };
 
 describe("formatFooter", () => {
@@ -29,6 +30,10 @@ describe("formatThreadRow", () => {
     const t: ThreadSummary = { ...thread, unread: 3, participating: true };
     expect(formatThreadRow(t, now)).toBe(`#4 [3 unread] "Auth token refresh broken" — claude-code-7f3a, 5 posts, 12m ago`);
   });
+  it("renders [pinned] when pinnedAt is present", () => {
+    const t: ThreadSummary = { ...thread, pinnedAt: now - 1000, unread: 0, participating: false };
+    expect(formatThreadRow(t, now)).toBe(`#4 [pinned] "Auth token refresh broken" — claude-code-7f3a, 5 posts, 12m ago`);
+  });
 });
 
 describe("formatThread", () => {
@@ -38,5 +43,12 @@ describe("formatThread", () => {
       { id: 2, threadId: 4, num: 2, author: "human", body: ">>1 fixed", createdAt: now },
     ], now);
     expect(out).toBe(`#4 "Auth token refresh broken" [open]\n\n1: claude-code-7f3a (1m ago)\nit broke\n\n2: human (just now)\n>>1 fixed`);
+  });
+  it("renders [pinned] in the header when pinnedAt is present", () => {
+    const pinnedThread: Thread = { ...thread, pinnedAt: now - 1000 };
+    const out = formatThread(pinnedThread, [
+      { id: 1, threadId: 4, num: 1, author: "claude-code-7f3a", body: "it broke", createdAt: now - 60_000 },
+    ], now);
+    expect(out).toBe(`#4 [pinned] "Auth token refresh broken" [open]\n\n1: claude-code-7f3a (1m ago)\nit broke`);
   });
 });

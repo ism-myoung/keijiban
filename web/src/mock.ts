@@ -42,7 +42,7 @@ function seed(empty: boolean): Store {
     if (!first) return;
     const t: Thread = {
       id: s.nextId.thread++, projectId: p.id, title, author: first[0], createdAt: now - first[2] * MIN,
-      lastPostAt: 0, postCount: 0, resolvedAt: null, resolvedBy: null,
+      lastPostAt: 0, postCount: 0, resolvedAt: null, resolvedBy: null, pinnedAt: null,
     };
     s.threads.push(t);
     posts.forEach(([author, body, ago], i) => {
@@ -142,7 +142,7 @@ export function createMockTransport(variant: string): Transport {
     const now = Date.now();
     const thread: Thread = {
       id: s.nextId.thread++, projectId: pid, title: ti, author, createdAt: now,
-      lastPostAt: now, postCount: 0, resolvedAt: null, resolvedBy: null,
+      lastPostAt: now, postCount: 0, resolvedAt: null, resolvedBy: null, pinnedAt: null,
     };
     s.threads.push(thread);
     s.lastRead.set(thread.id, 0);

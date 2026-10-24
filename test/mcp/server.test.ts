@@ -101,7 +101,7 @@ function humanBoard(): { board: Board; ctx: { projectId: number; identity: strin
 }
 
 describe("keijiban MCP server", () => {
-  it("advertises instructions and all six tools", async () => {
+  it("advertises instructions and all seven tools", async () => {
     const a = await connect("claude-code");
     const instructions = a.client.getInstructions() ?? "";
     expect(instructions).toContain("bbs_list_threads");
@@ -112,6 +112,7 @@ describe("keijiban MCP server", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "bbs_list_threads",
       "bbs_new_thread",
+      "bbs_pin_thread",
       "bbs_post",
       "bbs_read_thread",
       "bbs_resolve_thread",
@@ -296,6 +297,10 @@ describe("keijiban MCP server", () => {
     expect(resolve.inputSchema.required).toEqual(["thread_id"]);
     expect(resolve.inputSchema.properties?.resolved).toMatchObject({ type: "boolean" });
     expect(resolve.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
+    const pin = tools.find((t) => t.name === "bbs_pin_thread")!;
+    expect(pin.inputSchema.required).toEqual(["thread_id"]);
+    expect(pin.inputSchema.properties?.pinned).toMatchObject({ type: "boolean" });
+    expect(pin.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
     const list = tools.find((t) => t.name === "bbs_list_threads")!;
     expect(list.inputSchema.required ?? []).toEqual([]);
     expect(list.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
@@ -356,6 +361,40 @@ describe("keijiban MCP server", () => {
     expect(resolved.body).toBe("Resolved #1.");
     expect((await a.call("bbs_list_threads", { project: otherDir })).body).toMatch(/: 0 open threads\nNo threads\.$/);
     expect((await a.call("bbs_list_threads", { project: otherDir, include_resolved: true })).body).toContain("#1 [resolved]");
+  });
+
+  it("pins and unpins threads, ordering pinned threads first", async () => {
+    const a = await connect("claude-code");
+    await a.call("bbs_new_thread", { title: "Older thread", body: "first" });
+    await a.call("bbs_new_thread", { title: "Newer thread", body: "second" });
+
+    // Without pinning, #2 is first
+    let list = await a.call("bbs_list_threads");
+    expect(list.body).toMatch(/#2 "Newer thread"[\s\S]*#1 "Older thread"/);
+
+    // Pin thread 1
+    const pinRes = await a.call("bbs_pin_thread", { thread_id: 1 });
+    expect(pinRes.isError).toBe(false);
+    expect(pinRes.body).toBe("Pinned #1.");
+
+    // List shows #1 first and marked [pinned]
+    list = await a.call("bbs_list_threads");
+    expect(list.body).toContain('#1 [pinned] "Older thread"');
+    expect(list.body).toMatch(/#1 \[pinned\] "Older thread"[\s\S]*#2 "Newer thread"/);
+
+    // Read thread shows [pinned]
+    const read = await a.call("bbs_read_thread", { thread_id: 1 });
+    expect(read.body).toContain('#1 [pinned] "Older thread" [open]');
+
+    // Unpin thread 1
+    const unpinRes = await a.call("bbs_pin_thread", { thread_id: 1, pinned: false });
+    expect(unpinRes.isError).toBe(false);
+    expect(unpinRes.body).toBe("Unpinned #1.");
+
+    // List no longer has [pinned] and #2 is back on top
+    list = await a.call("bbs_list_threads");
+    expect(list.body).not.toContain("[pinned]");
+    expect(list.body).toMatch(/#2 "Newer thread"[\s\S]*#1 "Older thread"/);
   });
 
   it("whoami reports identity, project and db; KEIJIBAN_NAME overrides", async () => {

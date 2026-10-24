@@ -6,6 +6,7 @@ export interface Thread {
   id: number; projectId: number; title: string; author: string;
   createdAt: number; lastPostAt: number; postCount: number;
   resolvedAt: number | null; resolvedBy: string | null;
+  pinnedAt: number | null;
 }
 export interface Post { id: number; threadId: number; num: number; author: string; body: string; createdAt: number }
 export interface ThreadSummary extends Thread { unread: number; participating: boolean }
@@ -39,6 +40,7 @@ export interface Board {
   listThreads(ctx: Ctx, opts?: { includeResolved?: boolean; limit?: number }): ThreadSummary[];
   readThread(ctx: Ctx, threadId: number, opts?: { markRead?: boolean }): { thread: Thread; posts: Post[] };
   resolveThread(ctx: Ctx, threadId: number, resolved?: boolean): Thread;   // false = reopen
+  pinThread(ctx: Ctx, threadId: number, pinned?: boolean): Thread;         // false = unpin
   footer(ctx: Ctx): Footer;
   dataVersion(): number;                               // PRAGMA data_version
   close(): void;

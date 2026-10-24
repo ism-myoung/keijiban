@@ -53,6 +53,7 @@ function toThread(r: Row): Thread {
     postCount: Number(r.post_count),
     resolvedAt: r.resolved_at == null ? null : Number(r.resolved_at),
     resolvedBy: r.resolved_by == null ? null : String(r.resolved_by),
+    pinnedAt: r.pinned_at == null ? null : Number(r.pinned_at),
   };
 }
 
@@ -292,7 +293,7 @@ class SqliteBoard implements Board {
         `SELECT t.*, ${UNREAD_EXPR} AS unread, ${PARTICIPATING_EXPR} AS participating
          FROM threads t ${CURSOR_JOIN}
          WHERE t.project_id = :projectId AND (:includeResolved OR t.resolved_at IS NULL)
-         ORDER BY t.last_post_at DESC, t.id DESC
+         ORDER BY (t.pinned_at IS NOT NULL) DESC, t.pinned_at DESC, t.last_post_at DESC, t.id DESC
          LIMIT :limit`,
       ).all({
         identity: ctx.identity,
@@ -326,6 +327,19 @@ class SqliteBoard implements Board {
         this.q("UPDATE threads SET resolved_at = ?, resolved_by = ? WHERE id = ?").run(Date.now(), ctx.identity, threadId);
       } else if (!resolved && t.resolvedAt != null) {
         this.q("UPDATE threads SET resolved_at = NULL, resolved_by = NULL WHERE id = ?").run(threadId);
+      }
+      return toThread(this.q("SELECT * FROM threads WHERE id = ?").get(threadId) as Row);
+    });
+  }
+
+  pinThread(ctx: Ctx, threadId: number, pinned = true): Thread {
+    return this.write(() => {
+      const t = this.getThreadRow(ctx, threadId);
+      this.identityCutoff(ctx);
+      if (pinned && t.pinnedAt == null) {
+        this.q("UPDATE threads SET pinned_at = ? WHERE id = ?").run(Date.now(), threadId);
+      } else if (!pinned && t.pinnedAt != null) {
+        this.q("UPDATE threads SET pinned_at = NULL WHERE id = ?").run(threadId);
       }
       return toThread(this.q("SELECT * FROM threads WHERE id = ?").get(threadId) as Row);
     });

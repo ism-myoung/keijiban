@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openBoard } from "../../src/core/board.js";
@@ -64,6 +65,30 @@ describe("openBoard / schema", () => {
     const again = openBoard(tb.dbPath);
     expect(again.listProjects()).toHaveLength(1);
     again.close();
+  });
+
+  it("migrates existing DB from schema version 1 to version 2", () => {
+    const oldDbPath = join(tb.dir, "v1.db");
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const raw = new DatabaseSync(oldDbPath);
+    // Set up schema version 1 manually
+    raw.exec(`
+      CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE threads (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL, last_post_at INTEGER NOT NULL, post_count INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, resolved_by TEXT);
+      CREATE TABLE posts (id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE, num INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (thread_id, num));
+      CREATE TABLE identities (identity TEXT NOT NULL, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, first_seen_at INTEGER NOT NULL, PRIMARY KEY (identity, project_id));
+      CREATE TABLE read_cursors (identity TEXT NOT NULL, thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE, last_read_num INTEGER NOT NULL, PRIMARY KEY (identity, thread_id));
+      PRAGMA user_version = 1;
+    `);
+    raw.close();
+
+    const migratedBoard = openBoard(oldDbPath);
+    const p = migratedBoard.ensureProject("/repo/test", "test");
+    const { thread } = migratedBoard.newThread({ projectId: p.id, identity: "test" }, "title", "body");
+    expect(thread.pinnedAt).toBeNull();
+    const pinned = migratedBoard.pinThread({ projectId: p.id, identity: "test" }, thread.id);
+    expect(pinned.pinnedAt).toBeTypeOf("number");
+    migratedBoard.close();
   });
 
   it("dataVersion changes when another connection writes", () => {
@@ -231,6 +256,7 @@ describe("validation", () => {
     expectCode(() => board.post(A, 999, "x"), "NOT_FOUND", /thread #999 not found/);
     expectCode(() => board.readThread(A, 999), "NOT_FOUND");
     expectCode(() => board.resolveThread(A, 999), "NOT_FOUND");
+    expectCode(() => board.pinThread(A, 999), "NOT_FOUND");
   });
 
   it("WRONG_PROJECT guards every thread operation", () => {
@@ -240,6 +266,7 @@ describe("validation", () => {
     expectCode(() => board.post(O, t.id, "x"), "WRONG_PROJECT", new RegExp(`thread #${t.id} belongs to another project`));
     expectCode(() => board.readThread(O, t.id), "WRONG_PROJECT");
     expectCode(() => board.resolveThread(O, t.id), "WRONG_PROJECT");
+    expectCode(() => board.pinThread(O, t.id), "WRONG_PROJECT");
     expect(board.listThreads(O)).toEqual([]);
     expect(board.readThread(A, t.id).thread.postCount).toBe(1);
   });
@@ -262,6 +289,65 @@ describe("resolve / reopen", () => {
     // posting into a resolved thread is allowed
     board.resolveThread(A, t.id);
     expect(board.post(B, t.id, "late note").num).toBe(2);
+  });
+});
+
+describe("pin / unpin", () => {
+  it("pins, sets pinnedAt, and unpins", () => {
+    const t = board.newThread(A, "t", "x").thread;
+    expect(t.pinnedAt).toBeNull();
+
+    const pinned = board.pinThread(A, t.id);
+    expect(pinned.pinnedAt).toBeTypeOf("number");
+
+    // Pinning again keeps the original pinnedAt
+    const pinnedAgain = board.pinThread(A, t.id, true);
+    expect(pinnedAgain.pinnedAt).toBe(pinned.pinnedAt);
+
+    // Unpinning sets pinnedAt to null
+    const unpinned = board.pinThread(A, t.id, false);
+    expect(unpinned.pinnedAt).toBeNull();
+
+    // Unpinning an already unpinned thread is a no-op
+    const unpinnedAgain = board.pinThread(A, t.id, false);
+    expect(unpinnedAgain.pinnedAt).toBeNull();
+  });
+
+  it("orders pinned threads before unpinned threads, newest pinned first", () => {
+    const t1 = board.newThread(A, "one", "x").thread;
+    const t2 = board.newThread(A, "two", "x").thread;
+    const t3 = board.newThread(A, "three", "x").thread;
+
+    const raw = tb.raw();
+    // Simulate timestamps: t1 oldest post (1000), t2 middle (2000), t3 newest (3000)
+    raw.prepare("UPDATE threads SET last_post_at = ? WHERE id = ?").run(1000, t1.id);
+    raw.prepare("UPDATE threads SET last_post_at = ? WHERE id = ?").run(2000, t2.id);
+    raw.prepare("UPDATE threads SET last_post_at = ? WHERE id = ?").run(3000, t3.id);
+
+    // Default unpinned order: t3, t2, t1
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t3.id, t2.id, t1.id]);
+
+    // Pin t1 (oldest post activity): it moves to the top!
+    board.pinThread(A, t1.id);
+    raw.prepare("UPDATE threads SET pinned_at = ? WHERE id = ?").run(5000, t1.id);
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t1.id, t3.id, t2.id]);
+
+    // Pin t2 with a newer pinned_at: t2 is top, then t1, then unpinned t3
+    board.pinThread(A, t2.id);
+    raw.prepare("UPDATE threads SET pinned_at = ? WHERE id = ?").run(6000, t2.id);
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t2.id, t1.id, t3.id]);
+
+    // New post in unpinned t3 does not displace pinned threads
+    board.post(A, t3.id, "new comment");
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t2.id, t1.id, t3.id]);
+
+    // Unpin t2: now t1 is the only pinned thread, and t3 has newest last_post_at
+    board.pinThread(A, t2.id, false);
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t1.id, t3.id, t2.id]);
+
+    // Unpin t1: normal last_post_at ordering restored
+    board.pinThread(A, t1.id, false);
+    expect(board.listThreads(A).map((t) => t.id)).toEqual([t3.id, t2.id, t1.id]);
   });
 });
 

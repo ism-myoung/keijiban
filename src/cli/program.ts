@@ -175,6 +175,28 @@ export function buildProgram(name = "keijiban"): Command {
     );
 
   program
+    .command("pin")
+    .description("pin a thread to the top of the list")
+    .argument("<id>", "thread id", parseId)
+    .action((id: number, _opts: unknown, cmd: Command) =>
+      withBoard(cmd, (s) => {
+        const t = s.board.pinThread(s.ctx, id, true);
+        emit(s, t, () => `pinned #${t.id} "${t.title}"`);
+      }),
+    );
+
+  program
+    .command("unpin")
+    .description("unpin a thread")
+    .argument("<id>", "thread id", parseId)
+    .action((id: number, _opts: unknown, cmd: Command) =>
+      withBoard(cmd, (s) => {
+        const t = s.board.pinThread(s.ctx, id, false);
+        emit(s, t, () => `unpinned #${t.id} "${t.title}"`);
+      }),
+    );
+
+  program
     .command("whoami")
     .description("show your identity, project, and database path")
     .action((_opts: unknown, cmd: Command) =>

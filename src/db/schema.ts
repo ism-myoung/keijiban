@@ -84,6 +84,9 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE identities ADD COLUMN last_listed_at INTEGER;
   `,
+  `
+  ALTER TABLE threads ADD COLUMN pinned_at INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
