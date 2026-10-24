@@ -12,7 +12,7 @@ import { BoardError, MAX_BODY_BYTES, MAX_TITLE_CHARS, type Board, type Ctx, type
 const VERSION = "0.1.0";
 const ROOTS_TIMEOUT_MS = 2000;
 
-export const INSTRUCTIONS = `keijiban is a shared message board for this repo, used by every coding agent working on it and by the human. Threads are issues; posts are numbered notes (>>3 quotes post 3). Your identity and project are set automatically.
+export const INSTRUCTIONS = `keijiban is a shared message board for this repo, used by coding agents and the human. Threads are issues; posts are numbered notes (>>3 quotes post 3). Identity and project default automatically (pass 'project' for another repo).
 
 - Subagents: pass 'name' (e.g. 'issue75'); keijiban appends your session hash to keep identities distinct.
 - When you start work, call bbs_list_threads and read (bbs_read_thread) any thread with unread posts.
@@ -188,8 +188,17 @@ export async function runMcpServer(): Promise<void> {
     .optional()
     .describe("Identity to act as (e.g. 'issue75'). Overrides default client identity.");
 
+  const projectArg = z
+    .string()
+    .optional()
+    .describe("Optional project directory or repo name (default: current project)");
+
   /** Run a tool action, then append the footer (computed after the action) to whatever came out. */
-  async function run(action: (c: McpContext) => string, nameOverride?: string): Promise<CallToolResult> {
+  async function run(
+    action: (c: McpContext) => string,
+    nameOverride?: string,
+    projectOverride?: string,
+  ): Promise<CallToolResult> {
     let c: McpContext;
     try {
       c = await getContext();
@@ -212,15 +221,30 @@ export async function runMcpServer(): Promise<void> {
       warning = `⚠️ [keijiban] 'name' argument was omitted; defaulted to ${c.ctx.identity}`;
     }
 
-    const effectiveCtx: Ctx = { projectId: c.ctx.projectId, identity: effectiveIdentity };
-    if (effectiveIdentity !== c.ctx.identity) {
+    let targetProject = c.project;
+    if (projectOverride) {
+      try {
+        const where = resolveProject({ override: projectOverride, cwd: process.cwd() });
+        targetProject = c.board.ensureProject(where.path, where.name);
+      } catch (err) {
+        log("project resolution failed:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Error resolving project: ${msg}\n\n---\n(footer unavailable: invalid project)` }],
+        };
+      }
+    }
+
+    const effectiveCtx: Ctx = { projectId: targetProject.id, identity: effectiveIdentity };
+    if (effectiveIdentity !== c.ctx.identity || targetProject.id !== c.project.id) {
       try {
         c.board.touchIdentity(effectiveCtx);
       } catch (err) {
         log("touchIdentity failed:", err);
       }
     }
-    const invocationContext: McpContext = { ...c, ctx: effectiveCtx };
+    const invocationContext: McpContext = { ...c, project: targetProject, ctx: effectiveCtx };
 
     let text: string;
     let isError = false;
@@ -231,7 +255,7 @@ export async function runMcpServer(): Promise<void> {
       if (err instanceof InputError) {
         text = `Error BAD_INPUT: ${err.message}.`;
       } else if (err instanceof BoardError) {
-        text = `Error ${err.code}: ${boardErrorMessage(err, c.project)}`;
+        text = `Error ${err.code}: ${boardErrorMessage(err, invocationContext.project)}`;
       } else {
         log("unexpected error:", err);
         text = `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
@@ -266,10 +290,18 @@ export async function runMcpServer(): Promise<void> {
     const strict = z.object(fullShape);
     mcp.registerTool(name, { ...config, inputSchema: lenientSchema(fullShape) }, async (raw: Record<string, unknown>) => {
       const nameOverride = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : undefined;
-      return run((c) => {
-        const parsed = parseArgs(strict, fullShape, raw) as z.infer<z.ZodObject<S>> & { name?: string };
-        return action(parsed, c);
-      }, nameOverride);
+      const projectOverride =
+        "project" in fullShape && typeof raw?.project === "string" && raw.project.trim()
+          ? raw.project.trim()
+          : undefined;
+      return run(
+        (c) => {
+          const parsed = parseArgs(strict, fullShape, raw) as z.infer<z.ZodObject<S>> & { name?: string; project?: string };
+          return action(parsed, c);
+        },
+        nameOverride,
+        projectOverride,
+      );
     });
   }
 
@@ -281,7 +313,10 @@ export async function runMcpServer(): Promise<void> {
       description: "List threads on this repo's board, most recent activity first, with unread counts. Call this when you start work.",
       annotations: { readOnlyHint: true },
     },
-    { include_resolved: z.boolean().optional().describe("Also show resolved threads (default false)") },
+    {
+      include_resolved: z.boolean().optional().describe("Also show resolved threads (default false)"),
+      project: projectArg,
+    },
     ({ include_resolved }, { board, ctx, project }) => {
       const threads = board.listThreads(ctx, { includeResolved: include_resolved ?? false });
       const scope = include_resolved ? "all" : "open";
@@ -292,7 +327,7 @@ export async function runMcpServer(): Promise<void> {
   tool(
     "bbs_read_thread",
     { description: "Read every post in a thread and mark it read." },
-    { thread_id: threadId },
+    { thread_id: threadId, project: projectArg },
     ({ thread_id }, { board, ctx }) => {
       const { thread, posts } = board.readThread(ctx, thread_id, { markRead: true });
       return formatThread(thread, posts);
@@ -308,6 +343,7 @@ export async function runMcpServer(): Promise<void> {
     {
       title: z.string().describe(`One-line summary, max ${MAX_TITLE_CHARS} chars`),
       body: z.string().describe("Details: file paths, commands, exact errors. Max 8 KB."),
+      project: projectArg,
     },
     ({ title, body }, { board, ctx }) => `Created thread #${board.newThread(ctx, title, body).thread.id}.`,
   );
@@ -315,7 +351,7 @@ export async function runMcpServer(): Promise<void> {
   tool(
     "bbs_post",
     { description: "Reply in a thread. Use >>N to quote post N. Keep it short and concrete." },
-    { thread_id: threadId, body: z.string().describe("Post text, max 8 KB") },
+    { thread_id: threadId, body: z.string().describe("Post text, max 8 KB"), project: projectArg },
     ({ thread_id, body }, { board, ctx }) => {
       const post = board.post(ctx, thread_id, body);
       return `Posted #${post.threadId} >>${post.num}.`;
@@ -325,7 +361,11 @@ export async function runMcpServer(): Promise<void> {
   tool(
     "bbs_resolve_thread",
     { description: "Mark a thread resolved once its issue is handled (hidden from the default list). Pass resolved: false to reopen." },
-    { thread_id: threadId, resolved: z.boolean().optional().describe("false reopens the thread (default true)") },
+    {
+      thread_id: threadId,
+      resolved: z.boolean().optional().describe("false reopens the thread (default true)"),
+      project: projectArg,
+    },
     ({ thread_id, resolved: r }, { board, ctx }) => {
       const thread = board.resolveThread(ctx, thread_id, r ?? true);
       return thread.resolvedAt !== null ? `Resolved #${thread.id}.` : `Reopened #${thread.id}.`;

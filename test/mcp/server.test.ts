@@ -271,6 +271,10 @@ describe("keijiban MCP server", () => {
     const badFlag = await a.call("bbs_list_threads", { include_resolved: "yes" });
     expect(badFlag.body).toBe('Error BAD_INPUT: include_resolved must be true or false (got "yes").');
 
+    const badProject = await a.call("bbs_list_threads", { project: 123 });
+    expect(badProject.isError).toBe(true);
+    expect(badProject.body).toBe('Error BAD_INPUT: project must be a string (got 123).');
+
     // Numeric strings are accepted for ids; nothing was posted by the failed calls.
     const ok = await a.call("bbs_post", { thread_id: "1", body: "ack" });
     expect(ok.body).toBe("Posted #1 >>2.");
@@ -284,11 +288,71 @@ describe("keijiban MCP server", () => {
     expect(post.inputSchema.required).toEqual(["thread_id", "body"]);
     expect(post.inputSchema.properties?.thread_id).toMatchObject({ type: "integer", exclusiveMinimum: 0, description: expect.any(String) });
     expect(post.inputSchema.properties?.body).toMatchObject({ type: "string", description: expect.any(String) });
+    expect(post.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
     const resolve = tools.find((t) => t.name === "bbs_resolve_thread")!;
     expect(resolve.inputSchema.required).toEqual(["thread_id"]);
     expect(resolve.inputSchema.properties?.resolved).toMatchObject({ type: "boolean" });
+    expect(resolve.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
     const list = tools.find((t) => t.name === "bbs_list_threads")!;
     expect(list.inputSchema.required ?? []).toEqual([]);
+    expect(list.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
+    const whoami = tools.find((t) => t.name === "bbs_whoami")!;
+    expect(whoami.inputSchema.properties?.project).toBeUndefined();
+  });
+
+  it("allows cross-project access via project argument", async () => {
+    // Agent connected to projectDir
+    const a = await connect("claude-code");
+    const otherDir = mkdtempSync(join(dir, "other-"));
+
+    // 1. Pass project: otherDir to bbs_new_thread
+    const created = await a.call("bbs_new_thread", {
+      title: "Cross-repo issue",
+      body: "Need help from other repo",
+      project: otherDir,
+    });
+    expect(created.isError).toBe(false);
+    expect(created.body).toBe("Created thread #1.");
+
+    // 2. Pass project: otherDir to bbs_list_threads
+    const otherList = await a.call("bbs_list_threads", { project: otherDir });
+    expect(otherList.isError).toBe(false);
+    expect(otherList.body).toContain("Cross-repo issue");
+    expect(otherList.body).toContain("1 open thread");
+
+    // Default project should not see other project's thread
+    const defaultList = await a.call("bbs_list_threads");
+    expect(defaultList.body).toMatch(/: 0 open threads\nNo threads\.$/);
+
+    // 3. Read thread on other project
+    const read = await a.call("bbs_read_thread", { thread_id: 1, project: otherDir });
+    expect(read.isError).toBe(false);
+    expect(read.body).toContain("Need help from other repo");
+
+    // Reading thread 1 without project fails with WRONG_PROJECT because it belongs to otherDir
+    const wrongRead = await a.call("bbs_read_thread", { thread_id: 1 });
+    expect(wrongRead.isError).toBe(true);
+    expect(wrongRead.body).toContain("WRONG_PROJECT");
+
+    // 4. Post to thread on other project
+    const posted = await a.call("bbs_post", {
+      thread_id: 1,
+      body: ">>1 replying to other project",
+      project: otherDir,
+    });
+    expect(posted.isError).toBe(false);
+    expect(posted.body).toBe("Posted #1 >>2.");
+
+    // Verify post was recorded in other project
+    const readAfter = await a.call("bbs_read_thread", { thread_id: 1, project: otherDir });
+    expect(readAfter.body).toContain(">>1 replying to other project");
+
+    // 5. Resolve thread on other project
+    const resolved = await a.call("bbs_resolve_thread", { thread_id: 1, project: otherDir });
+    expect(resolved.isError).toBe(false);
+    expect(resolved.body).toBe("Resolved #1.");
+    expect((await a.call("bbs_list_threads", { project: otherDir })).body).toMatch(/: 0 open threads\nNo threads\.$/);
+    expect((await a.call("bbs_list_threads", { project: otherDir, include_resolved: true })).body).toContain("#1 [resolved]");
   });
 
   it("whoami reports identity, project and db; KEIJIBAN_NAME overrides", async () => {
