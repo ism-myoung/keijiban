@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openBoard } from "../../src/core/board.js";
+import { SCHEMA_VERSION } from "../../src/db/schema.js";
 import { BoardError, HUMAN, type Board, type Ctx } from "../../src/shared/types.js";
 import { HOUR, tmpBoard, type TmpBoard } from "./helpers.js";
 
@@ -59,7 +60,7 @@ describe("openBoard / schema", () => {
     const raw = tb.raw();
     expect(raw.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     expect(raw.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
-    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
     const again = openBoard(tb.dbPath);
     expect(again.listProjects()).toHaveLength(1);
     again.close();
@@ -71,6 +72,34 @@ describe("openBoard / schema", () => {
     other.newThread(A, "t", "b");
     expect(board.dataVersion()).not.toBe(v0);
     other.close();
+  });
+
+  it("migrates existing schema v1 to v2 with last_listed_at column added", () => {
+    const v1Path = join(tb.dir, "v1.db");
+    const DbConstructor = tb.raw().constructor as typeof import("node:sqlite").DatabaseSync;
+    const rawV1 = new DbConstructor(v1Path);
+    rawV1.exec(`
+      CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE threads (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL, last_post_at INTEGER NOT NULL, post_count INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, resolved_by TEXT);
+      CREATE TABLE posts (id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL, num INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (thread_id, num));
+      CREATE TABLE identities (identity TEXT NOT NULL, project_id INTEGER NOT NULL, first_seen_at INTEGER NOT NULL, PRIMARY KEY (identity, project_id));
+      CREATE TABLE read_cursors (identity TEXT NOT NULL, thread_id INTEGER NOT NULL, last_read_num INTEGER NOT NULL, PRIMARY KEY (identity, thread_id));
+      PRAGMA user_version = 1;
+      INSERT INTO projects VALUES (1, '/p', 'p', 100);
+      INSERT INTO identities VALUES ('agent1', 1, 200);
+    `);
+    rawV1.close();
+
+    const migratedBoard = openBoard(v1Path);
+    const rawMigrated = new DbConstructor(v1Path);
+    expect(rawMigrated.prepare("PRAGMA user_version").get()).toEqual({ user_version: SCHEMA_VERSION });
+    const cols = (rawMigrated.prepare("PRAGMA table_info(identities)").all() as { name: string }[]).map((c) => c.name);
+    expect(cols).toContain("last_listed_at");
+    const row = rawMigrated.prepare("SELECT * FROM identities WHERE identity = 'agent1'").get() as Record<string, unknown>;
+    expect(row.first_seen_at).toBe(200);
+    expect(row.last_listed_at).toBeNull();
+    migratedBoard.close();
+    rawMigrated.close();
   });
 });
 
@@ -282,15 +311,18 @@ describe("unread", () => {
 
     const C: Ctx = { projectId: pid, identity: "newcomer" };
     board.touchIdentity(C);
+    // Before listing, recent thread (12h old) shows as a new thread
+    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [] });
     const byId = new Map(board.listThreads(C).map((t) => [t.id, t.unread]));
     expect(byId.get(old.id)).toBe(0);
     expect(byId.get(recent.id)).toBe(1);
-    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [] });
+    // After listing, previously existing threads no longer show as new threads (issue #8)
+    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
 
     // a new reply in the old thread is unread, but the old thread doesn't count as "new"
     board.post(B, old.id, "bump");
     expect(new Map(board.listThreads(C).map((t) => [t.id, t.unread])).get(old.id)).toBe(1);
-    expect(board.footer(C).newThreads).toBe(1);
+    expect(board.footer(C).newThreads).toBe(0);
 
     // an identity first seen 3 days ago still sees the 48h-old post as unread
     raw.prepare("UPDATE identities SET first_seen_at = ? WHERE identity = ?").run(now - 72 * HOUR, B.identity);
@@ -345,8 +377,9 @@ describe("footer", () => {
     // non-participating: no "my threads" entry, no human flag, and not "new"
     expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
     expect(board.listThreads(B)[0]!.unread).toBe(2);
-    // peeking without marking read keeps it new
+    // peeking without marking read keeps it new (t2 created after B listed)
     const t2 = board.newThread(A, "t2", "x").thread;
+    tb.raw().prepare("UPDATE threads SET created_at = created_at + 1000 WHERE id = ?").run(t2.id);
     board.readThread(B, t2.id, { markRead: false });
     expect(board.footer(B).newThreads).toBe(1);
   });
@@ -381,5 +414,40 @@ describe("footer", () => {
     const other = board.ensureProject("/repo/two", "two");
     const B2: Ctx = { projectId: other.id, identity: B.identity };
     expect(board.footer(B2).newThreads).toBe(0);
+  });
+
+  it("issue #8: after listThreads, previously existing threads no longer show as new threads in the footer", () => {
+    // Agent A creates a thread
+    const t1 = board.newThread(A, "Auth broken", "details").thread;
+    // Agent B hasn't listed threads yet: sees 1 new thread
+    expect(board.footer(B).newThreads).toBe(1);
+
+    // Agent B lists threads
+    const list = board.listThreads(B);
+    expect(list).toHaveLength(1);
+    expect(list[0]!.id).toBe(t1.id);
+
+    // After listThreads, previously existing thread no longer shows as new thread in footer
+    expect(board.footer(B).newThreads).toBe(0);
+
+    // Even without reading the thread, footer remains 0
+    expect(board.footer(B).newThreads).toBe(0);
+
+    // Subsequent activity in the unopened thread does not make it a new thread
+    board.post(A, t1.id, "more details");
+    expect(board.footer(B).newThreads).toBe(0);
+
+    // Set timestamps so t1 was before last_listed_at, and t2 is created after last_listed_at
+    const raw = tb.raw();
+    raw.prepare("UPDATE threads SET created_at = created_at - 2000 WHERE id = ?").run(t1.id);
+    raw.prepare("UPDATE identities SET last_listed_at = ? WHERE identity = ?").run(Date.now() - 1000, B.identity);
+
+    // When a new thread is created later, it shows up as 1 new thread
+    const t2 = board.newThread(A, "Second issue", "details 2").thread;
+    expect(board.footer(B).newThreads).toBe(1);
+
+    // Listing again clears newThreads back to 0
+    board.listThreads(B);
+    expect(board.footer(B).newThreads).toBe(0);
   });
 });

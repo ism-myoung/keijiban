@@ -162,18 +162,25 @@ class SqliteBoard implements Board {
   }
 
   /**
-   * Lazily records the identity (see header comment) and returns its 24h cutoff.
+   * Lazily records the identity (see header comment) and returns its 24h cutoff
+   * along with last_listed_at (if previously listed).
    * Runs in autocommit mode (or inside the caller's write txn) and only writes when
    * the row is missing, so read paths don't take the write lock in the common case.
    */
-  private identityCutoff(ctx: Ctx): number {
-    const sel = this.q("SELECT first_seen_at FROM identities WHERE identity = ? AND project_id = ?");
+  private identityRecord(ctx: Ctx): { cutoff: number; lastListedAt: number | null } {
+    const sel = this.q("SELECT first_seen_at, last_listed_at FROM identities WHERE identity = ? AND project_id = ?");
     let r = sel.get(ctx.identity, ctx.projectId) as Row | undefined;
     if (!r) {
       this.touchIdentity(ctx);
       r = sel.get(ctx.identity, ctx.projectId) as Row | undefined;
     }
-    return (r ? Number(r.first_seen_at) : Date.now()) - DAY_MS;
+    const cutoff = (r ? Number(r.first_seen_at) : Date.now()) - DAY_MS;
+    const lastListedAt = r?.last_listed_at != null ? Number(r.last_listed_at) : null;
+    return { cutoff, lastListedAt };
+  }
+
+  private identityCutoff(ctx: Ctx): number {
+    return this.identityRecord(ctx).cutoff;
   }
 
   private getThreadRow(ctx: Ctx, threadId: number): Thread {
@@ -274,8 +281,13 @@ class SqliteBoard implements Board {
 
   listThreads(ctx: Ctx, opts: { includeResolved?: boolean; limit?: number } = {}): ThreadSummary[] {
     const limit = opts.limit != null && opts.limit > 0 ? Math.floor(opts.limit) : -1;
-    const cutoff = this.identityCutoff(ctx);
-    return this.read(() => {
+    return this.write(() => {
+      const cutoff = this.identityCutoff(ctx);
+      this.q("UPDATE identities SET last_listed_at = ? WHERE identity = ? AND project_id = ?").run(
+        Date.now(),
+        ctx.identity,
+        ctx.projectId,
+      );
       const rows = this.q(
         `SELECT t.*, ${UNREAD_EXPR} AS unread, ${PARTICIPATING_EXPR} AS participating
          FROM threads t ${CURSOR_JOIN}
@@ -320,8 +332,8 @@ class SqliteBoard implements Board {
   }
 
   footer(ctx: Ctx): Footer {
-    const cutoff = this.identityCutoff(ctx);
     return this.read(() => {
+      const { cutoff, lastListedAt } = this.identityRecord(ctx);
       const rows = this.q(
         `SELECT * FROM (
            SELECT t.id, t.created_at, t.last_post_at, coalesce(rc.last_read_num, 0) AS cursor,
@@ -339,7 +351,10 @@ class SqliteBoard implements Board {
         if (Number(r.participating) === 1) {
           footer.newPostsInMyThreads.push({ threadId: id, count: Number(r.unread) });
           if (Number(r.human_unread) === 1) footer.humanRepliedIn.push(id);
-        } else if (Number(r.cursor) === 0 && Number(r.created_at) >= cutoff) {
+        } else if (
+          Number(r.cursor) === 0 &&
+          (lastListedAt != null ? Number(r.created_at) > lastListedAt : Number(r.created_at) >= cutoff)
+        ) {
           // "new thread" = never opened; later activity in a thread you've read isn't a new thread
           footer.newThreads++;
         }

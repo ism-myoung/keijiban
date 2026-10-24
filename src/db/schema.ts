@@ -81,6 +81,9 @@ const MIGRATIONS: string[] = [
   CREATE INDEX posts_thread_author ON posts(thread_id, author);
   -- unread counts use the UNIQUE(thread_id, num) index for num > cursor scans
   `,
+  `
+  ALTER TABLE identities ADD COLUMN last_listed_at INTEGER;
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

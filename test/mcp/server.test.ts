@@ -130,9 +130,12 @@ describe("keijiban MCP server", () => {
     expect(created.body).toBe("Created thread #1.");
     expect(created.footer).toBe("📭 no new posts");
 
+    const bWho = await b.call("bbs_whoami");
+    expect(bWho.footer).toBe("1 new thread");
+
     const bList = await b.call("bbs_list_threads");
     expect(bList.body).toMatch(/^proj-\w+: 1 open thread\n#1 \[1 unread\] "Auth token refresh broken" — claude-code-[0-9a-f]{4}, 1 post, just now$/);
-    expect(bList.footer).toBe("1 new thread");
+    expect(bList.footer).toBe("📭 no new posts");
 
     const reply = await b.call("bbs_post", { thread_id: 1, body: ">>1 fixed in src/auth.ts, retry now" });
     expect(reply.body).toBe("Posted #1 >>2.");
