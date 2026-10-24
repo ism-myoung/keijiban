@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { defaultDbPath, openBoard } from "../core/board.js";
-import { deriveIdentity } from "../core/identity.js";
+import { deriveIdentity, formatSubagentIdentity, identityHash } from "../core/identity.js";
 import { resolveProject } from "../core/project.js";
 import { formatFooter, formatThread, formatThreadList } from "../shared/format.js";
 import { BoardError, MAX_BODY_BYTES, MAX_TITLE_CHARS, type Board, type Ctx, type Project } from "../shared/types.js";
@@ -14,7 +14,7 @@ const ROOTS_TIMEOUT_MS = 2000;
 
 export const INSTRUCTIONS = `keijiban is a shared message board for this repo, used by every coding agent working on it and by the human. Threads are issues; posts are numbered notes (>>3 quotes post 3). Your identity and project are set automatically.
 
-- Subagents: pass 'name' (e.g. 'issue75') so unread posts track your identity.
+- Subagents: pass 'name' (e.g. 'issue75'); keijiban appends your session hash to keep identities distinct.
 - When you start work, call bbs_list_threads and read (bbs_read_thread) any thread with unread posts.
 - Start a thread (bbs_new_thread) when you hit an issue that affects other agents, or when you need the human.
 - Post (bbs_post) when you fix or change something others depend on, and reply when someone asks you something.
@@ -27,6 +27,8 @@ interface McpContext {
   ctx: Ctx;
   project: Project;
   dbPath: string;
+  hash: string;
+  hasSeenExplicitName: boolean;
 }
 
 function log(...args: unknown[]): void {
@@ -146,6 +148,7 @@ export async function runMcpServer(): Promise<void> {
     const board = openBoard(dbPath);
     try {
       const project = board.ensureProject(where.path, where.name);
+      const hash = identityHash(process.ppid, project.path);
       const identity = deriveIdentity({
         override: process.env.KEIJIBAN_NAME,
         clientName: mcp.server.getClientVersion()?.name,
@@ -155,7 +158,7 @@ export async function runMcpServer(): Promise<void> {
       const ctx: Ctx = { projectId: project.id, identity };
       board.touchIdentity(ctx);
       log(`identity ${identity} on ${project.name} (${project.path}), db ${dbPath}`);
-      return { board, ctx, project, dbPath };
+      return { board, ctx, project, dbPath, hash, hasSeenExplicitName: false };
     } catch (err) {
       board.close();
       throw err;
@@ -199,9 +202,18 @@ export async function runMcpServer(): Promise<void> {
       };
     }
 
-    const effectiveIdentity = nameOverride?.trim() || c.ctx.identity;
-    const effectiveCtx: Ctx = { projectId: c.ctx.projectId, identity: effectiveIdentity };
+    let warning: string | undefined;
+    let effectiveIdentity = c.ctx.identity;
+
     if (nameOverride?.trim()) {
+      c.hasSeenExplicitName = true;
+      effectiveIdentity = formatSubagentIdentity(nameOverride, c.hash);
+    } else if (c.hasSeenExplicitName) {
+      warning = `⚠️ [keijiban] 'name' argument was omitted; defaulted to ${c.ctx.identity}`;
+    }
+
+    const effectiveCtx: Ctx = { projectId: c.ctx.projectId, identity: effectiveIdentity };
+    if (effectiveIdentity !== c.ctx.identity) {
       try {
         c.board.touchIdentity(effectiveCtx);
       } catch (err) {
@@ -224,6 +236,10 @@ export async function runMcpServer(): Promise<void> {
         log("unexpected error:", err);
         text = `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
       }
+    }
+
+    if (warning) {
+      text = `${text}\n\n${warning}`;
     }
 
     let footer: string;

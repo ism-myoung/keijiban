@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { deriveIdentity, slugify } from "../../src/core/identity.js";
+import { deriveIdentity, formatSubagentIdentity, identityHash, slugify } from "../../src/core/identity.js";
 
 describe("deriveIdentity", () => {
   const base = { ppid: 4242, projectPath: "/Users/me/proj" };
@@ -31,5 +31,23 @@ describe("deriveIdentity", () => {
     expect(slugify("")).toBe("agent");
     expect(slugify(undefined)).toBe("agent");
     expect(deriveIdentity({ ...base })).toBe(`agent-${hex}`);
+  });
+});
+
+describe("formatSubagentIdentity", () => {
+  it("appends the 4-hex hash to the sanitized name", () => {
+    expect(formatSubagentIdentity("issue75", "86d0")).toBe("issue75-86d0");
+    expect(formatSubagentIdentity("テスト1", "86d0")).toBe("テスト1-86d0");
+    expect(formatSubagentIdentity("orchestrator", "86d0")).toBe("orchestrator-86d0");
+    expect(formatSubagentIdentity("issue 75 (feature)", "86d0")).toBe("issue-75-feature-86d0");
+  });
+
+  it("does not duplicate hash if already present", () => {
+    expect(formatSubagentIdentity("issue75-86d0", "86d0")).toBe("issue75-86d0");
+  });
+
+  it("falls back to agent if empty", () => {
+    expect(formatSubagentIdentity("", "86d0")).toBe("agent-86d0");
+    expect(formatSubagentIdentity("   ", "86d0")).toBe("agent-86d0");
   });
 });

@@ -179,23 +179,28 @@ describe("keijiban MCP server", () => {
     });
     expect(p2.body).toBe("Posted #1 >>2.");
 
-    // Verify whoami with name
+    // Verify whoami with name: attaches session auto identifier (4 hex)
     const whoami75 = await client.call("bbs_whoami", { name: "issue75" });
-    expect(whoami75.body).toContain("identity: issue75");
+    expect(whoami75.body).toMatch(/identity: issue75-[0-9a-f]{4}/);
     // issue75 sees issue76's post as unread in their footer!
     expect(whoami75.footer).toBe("📬 1 new post in 1 thread you're in (#1)");
 
     // issue76 whoami
     const whoami76 = await client.call("bbs_whoami", { name: "issue76" });
-    expect(whoami76.body).toContain("identity: issue76");
+    expect(whoami76.body).toMatch(/identity: issue76-[0-9a-f]{4}/);
     // issue76 posted >>2, so no unread posts for issue76!
     expect(whoami76.footer).toBe("📭 no new posts");
 
     // issue75 reads the thread
     const read75 = await client.call("bbs_read_thread", { thread_id: 1, name: "issue75" });
-    expect(read75.body).toContain("1: issue75");
-    expect(read75.body).toContain("2: issue76");
+    expect(read75.body).toMatch(/1: issue75-[0-9a-f]{4}/);
+    expect(read75.body).toMatch(/2: issue76-[0-9a-f]{4}/);
     expect(read75.footer).toBe("📭 no new posts");
+
+    // An agent subsequently omits name: warns about defaulting to base client identity
+    const noNameCall = await client.call("bbs_whoami");
+    expect(noNameCall.body).toMatch(/⚠️ \[keijiban\] 'name' argument was omitted; defaulted to claude-code-[0-9a-f]{4}/);
+    expect(noNameCall.body).toMatch(/identity: claude-code-[0-9a-f]{4}/);
   });
 
   it("flags human replies", async () => {
