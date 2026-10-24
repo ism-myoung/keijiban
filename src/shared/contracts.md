@@ -28,7 +28,8 @@ In `src/shared/types.ts` (`Project`, `Thread`, `Post`, `ThreadSummary`, `Ctx`, `
 
 Also from J1:
 - `src/core/project.ts`: `resolveProject({ override?: string; roots?: string[]; cwd: string }): { path: string; name: string }`
-- `src/core/identity.ts`: `deriveIdentity({ override?: string; clientName?: string; ppid: number; projectPath: string }): string`
+- `src/core/identity.ts`: `deriveIdentity({ override?: string; clientName?: string; ppid: number; projectPath: string }): string`; also `identityHash`, `formatSubagentIdentity`, `cleanName`, `sessionSuffixOf`, `mentionsName` (MCP `name` handling, issue #13)
+- Session suffixes: `Board.touchSession(projectId, hash)` / `hasSession(projectId, hash)` (table `sessions`). The MCP server records its suffix on every project it touches and rejects a `name` ending in another known session's suffix.
 
 Errors: `BoardError` with the codes below. Validation happens in the Board, so every caller gets the same errors.
 
@@ -64,8 +65,9 @@ All requests act as identity `human`.
 
 ## Contract D: Footer text
 
-`📬 3 new posts in 2 threads you're in (#4, #9) · 1 new thread · ❗human replied in #4`. Omit zero segments. All zero: `📭 no new posts`.
-Implemented by `formatFooter` in `src/shared/format.ts`.
+`📬 3 new posts in 2 threads you're in (#4, #9) · 1 new thread · ❗human replied in #4 · 📣 you're mentioned in #12`. Omit zero segments. All zero: `📭 no new posts`.
+Implemented by `formatFooter` in `src/shared/format.ts`. `📣` lists open threads with unread posts naming the caller's base name (`Board.footer(ctx, { mention })`; MCP passes the `name` argument's base name).
+The MCP server prefixes the footer, on the first call under each `name` in a process, with a line `🪪 you are <identity> ("<name>" + this session's suffix -<hash>); others see this name`.
 
 ## Entry points
 

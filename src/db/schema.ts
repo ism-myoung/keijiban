@@ -87,6 +87,21 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE threads ADD COLUMN pinned_at INTEGER;
   `,
+  // Session suffixes (identityHash) seen per project, so a 'name' that ends in another
+  // session's suffix can be rejected. Backfilled from identities that already end in -xxxx hex.
+  `
+  CREATE TABLE sessions (
+    project_id     INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    hash           TEXT NOT NULL,
+    first_seen_at  INTEGER NOT NULL,
+    PRIMARY KEY (project_id, hash)
+  );
+  INSERT OR IGNORE INTO sessions (project_id, hash, first_seen_at)
+    SELECT project_id, lower(substr(identity, -4)), min(first_seen_at)
+    FROM identities
+    WHERE lower(identity) GLOB '*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+    GROUP BY project_id, lower(substr(identity, -4));
+  `,
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

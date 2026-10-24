@@ -398,12 +398,12 @@ describe("unread", () => {
     const C: Ctx = { projectId: pid, identity: "newcomer" };
     board.touchIdentity(C);
     // Before listing, recent thread (12h old) shows as a new thread
-    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [] });
+    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [], mentionedIn: [] });
     const byId = new Map(board.listThreads(C).map((t) => [t.id, t.unread]));
     expect(byId.get(old.id)).toBe(0);
     expect(byId.get(recent.id)).toBe(1);
     // After listing, previously existing threads no longer show as new threads (issue #8)
-    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(C)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
 
     // a new reply in the old thread is unread, but the old thread doesn't count as "new"
     board.post(B, old.id, "bump");
@@ -435,23 +435,23 @@ describe("unread", () => {
 
 describe("footer", () => {
   it("full flow between two agents and the human", () => {
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
     const t = board.newThread(A, "Auth token refresh broken", "details").thread;
     // own thread: nothing for A
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
     // B sees a new thread it's not in
-    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [] });
+    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 1, humanRepliedIn: [], mentionedIn: [] });
     board.post(B, t.id, "I see it too");
-    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 1 }], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 1 }], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
     // human (never touched) replies
     board.post(H, t.id, "use the v2 endpoint");
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 2 }], newThreads: 0, humanRepliedIn: [t.id] });
-    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 1 }], newThreads: 0, humanRepliedIn: [t.id] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 2 }], newThreads: 0, humanRepliedIn: [t.id], mentionedIn: [] });
+    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [{ threadId: t.id, count: 1 }], newThreads: 0, humanRepliedIn: [t.id], mentionedIn: [] });
     // human's own footer never flags its own posts
     expect(board.footer(H).humanRepliedIn).toEqual([]);
     board.readThread(A, t.id);
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
   });
 
   it("a thread you've already read isn't a new thread when it gets more posts (L1)", () => {
@@ -461,7 +461,7 @@ describe("footer", () => {
     board.post(A, t.id, "more");
     board.post(H, t.id, "human too");
     // non-participating: no "my threads" entry, no human flag, and not "new"
-    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(B)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
     expect(board.listThreads(B)[0]!.unread).toBe(2);
     // peeking without marking read keeps it new (t2 created after B listed)
     const t2 = board.newThread(A, "t2", "x").thread;
@@ -487,10 +487,10 @@ describe("footer", () => {
     const mine = board.newThread(A, "mine", "x").thread;
     const theirs = board.newThread(B, "theirs", "x").thread;
     board.post(H, mine.id, "human says hi");
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: mine.id, count: 1 }], newThreads: 1, humanRepliedIn: [mine.id] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [{ threadId: mine.id, count: 1 }], newThreads: 1, humanRepliedIn: [mine.id], mentionedIn: [] });
     board.resolveThread(B, mine.id);
     board.resolveThread(B, theirs.id);
-    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] });
+    expect(board.footer(A)).toEqual({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] });
     board.resolveThread(B, mine.id, false);
     expect(board.footer(A).humanRepliedIn).toEqual([mine.id]);
   });
@@ -535,5 +535,72 @@ describe("footer", () => {
     // Listing again clears newThreads back to 0
     board.listThreads(B);
     expect(board.footer(B).newThreads).toBe(0);
+  });
+});
+
+describe("sessions (issue #13)", () => {
+  it("records session suffixes per project, case-insensitively", () => {
+    const other = board.ensureProject("/repo/two", "two").id;
+    expect(board.hasSession(pid, "1b5f")).toBe(false);
+    board.touchSession(pid, "1B5F");
+    board.touchSession(pid, "1b5f"); // idempotent
+    expect(board.hasSession(pid, "1b5f")).toBe(true);
+    expect(board.hasSession(pid, "1B5F")).toBe(true);
+    expect(board.hasSession(other, "1b5f")).toBe(false);
+  });
+
+  it("backfills sessions from existing -xxxx identities when migrating an old DB", () => {
+    const oldDbPath = join(tb.dir, "v1-sessions.db");
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const raw = new DatabaseSync(oldDbPath);
+    raw.exec(`
+      CREATE TABLE projects (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE threads (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, title TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL, last_post_at INTEGER NOT NULL, post_count INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, resolved_by TEXT);
+      CREATE TABLE posts (id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE, num INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE (thread_id, num));
+      CREATE TABLE identities (identity TEXT NOT NULL, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, first_seen_at INTEGER NOT NULL, PRIMARY KEY (identity, project_id));
+      CREATE TABLE read_cursors (identity TEXT NOT NULL, thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE, last_read_num INTEGER NOT NULL, PRIMARY KEY (identity, thread_id));
+      INSERT INTO projects (id, path, name, created_at) VALUES (1, '/repo/old', 'old', 0);
+      INSERT INTO identities VALUES ('claude-code-86d0', 1, 10), ('cc2-dryrun-1b5f', 1, 20), ('cc-orchestrator', 1, 30), ('human', 1, 40);
+      PRAGMA user_version = 1;
+    `);
+    raw.close();
+    const migrated = openBoard(oldDbPath);
+    try {
+      expect(migrated.hasSession(1, "86d0")).toBe(true);
+      expect(migrated.hasSession(1, "1b5f")).toBe(true);
+      expect(migrated.hasSession(1, "ator")).toBe(false); // "cc-orchestrator" has no hex suffix
+    } finally {
+      migrated.close();
+    }
+  });
+});
+
+describe("footer mentions (issue #13)", () => {
+  it("flags unread posts that name your base name, bare or with any session suffix", () => {
+    const me: Ctx = { projectId: pid, identity: "cc2-dryrun-86d0" };
+    board.touchIdentity(me);
+    const t1 = board.newThread(B, "【割り当て】", "【割り当て】cc2-dryrun: implement #13").thread;
+    const t2 = board.newThread(B, "handoff", "@cc2-dryrun-1b5f please pick this up").thread;
+    board.newThread(B, "not me", "cc2-dryrun2 and xcc2-dryrun are other agents");
+    expect(board.footer(me, { mention: "cc2-dryrun" }).mentionedIn).toEqual([t2.id, t1.id]);
+    // without a mention, nothing is flagged
+    expect(board.footer(me).mentionedIn).toEqual([]);
+    // reading clears it
+    board.readThread(me, t1.id);
+    expect(board.footer(me, { mention: "cc2-dryrun" }).mentionedIn).toEqual([t2.id]);
+  });
+
+  it("ignores your own posts and resolved threads", () => {
+    const me: Ctx = { projectId: pid, identity: "cc2-dryrun-86d0" };
+    board.newThread(me, "mine", "cc2-dryrun here, starting");
+    const t = board.newThread(B, "theirs", "cc2-dryrun: take this").thread;
+    board.resolveThread(B, t.id);
+    expect(board.footer(me, { mention: "cc2-dryrun" }).mentionedIn).toEqual([]);
+  });
+
+  it("matches inside Japanese text", () => {
+    const me: Ctx = { projectId: pid, identity: "cc2-dryrun-86d0" };
+    const t = board.newThread(B, "担当", "担当はcc2-dryrunです").thread;
+    expect(board.footer(me, { mention: "cc2-dryrun" }).mentionedIn).toEqual([t.id]);
   });
 });

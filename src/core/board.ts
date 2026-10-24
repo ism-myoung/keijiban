@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { StatementSync } from "node:sqlite";
 import { openDatabase, type Db } from "../db/schema.js";
+import { mentionsName } from "./identity.js";
 import {
   BoardError,
   MAX_BODY_BYTES,
@@ -345,7 +346,8 @@ class SqliteBoard implements Board {
     });
   }
 
-  footer(ctx: Ctx): Footer {
+  footer(ctx: Ctx, opts: { mention?: string } = {}): Footer {
+    const mention = opts.mention?.trim();
     return this.read(() => {
       const { cutoff, lastListedAt } = this.identityRecord(ctx);
       const rows = this.q(
@@ -359,7 +361,7 @@ class SqliteBoard implements Board {
          ) WHERE unread > 0
          ORDER BY last_post_at DESC, id DESC`,
       ).all({ identity: ctx.identity, cutoff, projectId: ctx.projectId }) as Row[];
-      const footer: Footer = { newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] };
+      const footer: Footer = { newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] };
       for (const r of rows) {
         const id = Number(r.id);
         if (Number(r.participating) === 1) {
@@ -373,8 +375,37 @@ class SqliteBoard implements Board {
           footer.newThreads++;
         }
       }
+      if (mention) {
+        // Same unread rules as UNREAD_EXPR; instr() narrows candidates, mentionsName() checks boundaries.
+        const posts = this.q(
+          `SELECT p.thread_id, p.body FROM posts p
+           JOIN threads t ON t.id = p.thread_id ${CURSOR_JOIN}
+           WHERE t.project_id = :projectId AND t.resolved_at IS NULL
+             AND p.num > coalesce(rc.last_read_num, 0)
+             AND p.author <> :identity
+             AND p.created_at >= :cutoff
+             AND instr(lower(p.body), lower(:mention)) > 0
+           ORDER BY t.last_post_at DESC, t.id DESC, p.num`,
+        ).all({ identity: ctx.identity, cutoff, projectId: ctx.projectId, mention }) as Row[];
+        for (const p of posts) {
+          const id = Number(p.thread_id);
+          if (!footer.mentionedIn.includes(id) && mentionsName(String(p.body), mention)) footer.mentionedIn.push(id);
+        }
+      }
       return footer;
     });
+  }
+
+  touchSession(projectId: number, hash: string): void {
+    this.q("INSERT OR IGNORE INTO sessions (project_id, hash, first_seen_at) VALUES (?, ?, ?)").run(
+      projectId,
+      hash.toLowerCase(),
+      Date.now(),
+    );
+  }
+
+  hasSession(projectId: number, hash: string): boolean {
+    return this.q("SELECT 1 FROM sessions WHERE project_id = ? AND hash = ?").get(projectId, hash.toLowerCase()) !== undefined;
   }
 
   dataVersion(): number {

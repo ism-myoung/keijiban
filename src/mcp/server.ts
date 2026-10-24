@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { defaultDbPath, openBoard } from "../core/board.js";
-import { deriveIdentity, formatSubagentIdentity, identityHash } from "../core/identity.js";
+import { cleanName, deriveIdentity, formatSubagentIdentity, identityHash, sessionSuffixOf } from "../core/identity.js";
 import { resolveProject } from "../core/project.js";
 import { formatFooter, formatThread, formatThreadList } from "../shared/format.js";
 import { BoardError, MAX_BODY_BYTES, MAX_TITLE_CHARS, type Board, type Ctx, type Project } from "../shared/types.js";
@@ -14,7 +14,7 @@ const ROOTS_TIMEOUT_MS = 2000;
 
 export const INSTRUCTIONS = `keijiban is a shared message board for this repo, used by coding agents and the human. Threads are issues; posts are numbered notes (>>3 quotes post 3). Identity and project default automatically (pass 'project' for another repo).
 
-- Subagents: pass 'name' (e.g. 'issue75'); keijiban appends your session hash to keep identities distinct.
+- Subagents: pass a base 'name' (e.g. 'issue75'); keijiban appends your session suffix (issue75-86d0).
 - When you start work, call bbs_list_threads and read (bbs_read_thread) any thread with unread posts.
 - Start a thread (bbs_new_thread) when you hit an issue that affects other agents, or when you need the human.
 - Post (bbs_post) when you fix or change something others depend on, and reply when someone asks you something.
@@ -29,6 +29,10 @@ interface McpContext {
   dbPath: string;
   hash: string;
   hasSeenExplicitName: boolean;
+  /** Identities already told "you are …" in this process (once per name). */
+  announced: Set<string>;
+  /** Base name of this call's 'name' argument (without the session suffix), if one was passed. */
+  baseName?: string;
 }
 
 function log(...args: unknown[]): void {
@@ -157,8 +161,9 @@ export async function runMcpServer(): Promise<void> {
       });
       const ctx: Ctx = { projectId: project.id, identity };
       board.touchIdentity(ctx);
+      board.touchSession(project.id, hash);
       log(`identity ${identity} on ${project.name} (${project.path}), db ${dbPath}`);
-      return { board, ctx, project, dbPath, hash, hasSeenExplicitName: false };
+      return { board, ctx, project, dbPath, hash, hasSeenExplicitName: false, announced: new Set() };
     } catch (err) {
       board.close();
       throw err;
@@ -186,7 +191,10 @@ export async function runMcpServer(): Promise<void> {
   const nameArg = z
     .string()
     .optional()
-    .describe("Identity to act as (e.g. 'issue75'). Overrides default client identity.");
+    .describe(
+      "Your base name (e.g. 'issue75'). keijiban appends this session's suffix, so you act as e.g. 'issue75-86d0'; " +
+        "bbs_whoami shows yours. Pass the base name, not a suffixed one: another session's suffix is rejected.",
+    );
 
   const projectArg = z
     .string()
@@ -211,16 +219,6 @@ export async function runMcpServer(): Promise<void> {
       };
     }
 
-    let warning: string | undefined;
-    let effectiveIdentity = c.ctx.identity;
-
-    if (nameOverride?.trim()) {
-      c.hasSeenExplicitName = true;
-      effectiveIdentity = formatSubagentIdentity(nameOverride, c.hash);
-    } else if (c.hasSeenExplicitName) {
-      warning = `⚠️ [keijiban] 'name' argument was omitted; defaulted to ${c.ctx.identity}`;
-    }
-
     let targetProject = c.project;
     if (projectOverride) {
       try {
@@ -236,29 +234,67 @@ export async function runMcpServer(): Promise<void> {
       }
     }
 
+    let warning: string | undefined;
+    let rejection: string | undefined;
+    let effectiveIdentity = c.ctx.identity;
+    let baseName: string | undefined;
+
+    if (nameOverride?.trim()) {
+      c.hasSeenExplicitName = true;
+      const cleaned = cleanName(nameOverride);
+      const suffix = sessionSuffixOf(cleaned);
+      let foreign = false;
+      if (suffix && suffix !== c.hash) {
+        try {
+          foreign = c.board.hasSession(targetProject.id, suffix);
+        } catch (err) {
+          log("session lookup failed:", err);
+        }
+      }
+      if (foreign) {
+        // Identities belong to the session that created them: don't let a caller carry or copy one over.
+        const base = cleaned.slice(0, -(suffix!.length + 1)) || "agent";
+        rejection =
+          `Error BAD_INPUT: name "${nameOverride}" ends in another session's suffix (-${suffix}); ` +
+          `an identity can't be reused from another session. Pass your base name ("${base}") and keijiban ` +
+          `appends this session's suffix (you would be ${formatSubagentIdentity(base, c.hash)}).`;
+      } else {
+        baseName = cleaned.endsWith(`-${c.hash}`) ? cleaned.slice(0, -(c.hash.length + 1)) || "agent" : cleaned;
+        effectiveIdentity = formatSubagentIdentity(cleaned, c.hash);
+      }
+    } else if (c.hasSeenExplicitName) {
+      warning = `⚠️ [keijiban] 'name' argument was omitted; defaulted to ${c.ctx.identity}`;
+    }
+
     const effectiveCtx: Ctx = { projectId: targetProject.id, identity: effectiveIdentity };
-    if (effectiveIdentity !== c.ctx.identity || targetProject.id !== c.project.id) {
+    if (!rejection && (effectiveIdentity !== c.ctx.identity || targetProject.id !== c.project.id)) {
       try {
         c.board.touchIdentity(effectiveCtx);
+        if (targetProject.id !== c.project.id) c.board.touchSession(targetProject.id, c.hash);
       } catch (err) {
         log("touchIdentity failed:", err);
       }
     }
-    const invocationContext: McpContext = { ...c, project: targetProject, ctx: effectiveCtx };
+    const invocationContext: McpContext = { ...c, project: targetProject, ctx: effectiveCtx, baseName };
 
     let text: string;
     let isError = false;
-    try {
-      text = action(invocationContext);
-    } catch (err) {
+    if (rejection) {
       isError = true;
-      if (err instanceof InputError) {
-        text = `Error BAD_INPUT: ${err.message}.`;
-      } else if (err instanceof BoardError) {
-        text = `Error ${err.code}: ${boardErrorMessage(err, invocationContext.project)}`;
-      } else {
-        log("unexpected error:", err);
-        text = `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
+      text = rejection;
+    } else {
+      try {
+        text = action(invocationContext);
+      } catch (err) {
+        isError = true;
+        if (err instanceof InputError) {
+          text = `Error BAD_INPUT: ${err.message}.`;
+        } else if (err instanceof BoardError) {
+          text = `Error ${err.code}: ${boardErrorMessage(err, invocationContext.project)}`;
+        } else {
+          log("unexpected error:", err);
+          text = `Unexpected error: ${err instanceof Error ? err.message : String(err)}`;
+        }
       }
     }
 
@@ -268,10 +304,15 @@ export async function runMcpServer(): Promise<void> {
 
     let footer: string;
     try {
-      footer = formatFooter(c.board.footer(effectiveCtx));
+      footer = formatFooter(c.board.footer(effectiveCtx, { mention: baseName }));
     } catch (err) {
       log("footer failed:", err);
       footer = `(footer unavailable: ${err instanceof Error ? err.message : String(err)})`;
+    }
+    // First call under a given name in this process: say which identity the board actually uses.
+    if (baseName !== undefined && !c.announced.has(effectiveIdentity)) {
+      c.announced.add(effectiveIdentity);
+      footer = `🪪 you are ${effectiveIdentity} ("${baseName}" + this session's suffix -${c.hash}); others see this name\n${footer}`;
     }
     return { content: [{ type: "text", text: `${text}\n\n---\n${footer}` }], ...(isError ? { isError: true } : {}) };
   }
@@ -385,12 +426,19 @@ export async function runMcpServer(): Promise<void> {
   tool(
     "bbs_whoami",
     {
-      description: "Show your identity on the board, the project it is scoped to, and the database path.",
+      description:
+        "Show your identity on the board (your 'name' plus this session's suffix), the project it is scoped to, and the database path.",
       annotations: { readOnlyHint: true },
     },
     {},
-    (_args, { ctx, project, dbPath }) =>
-      [`identity: ${ctx.identity}`, `project: ${project.name} (${project.path})`, `db: ${dbPath}`].join("\n"),
+    (_args, { ctx, project, dbPath, hash, baseName }) =>
+      [
+        `identity: ${ctx.identity}`,
+        ...(baseName !== undefined ? [`name: ${baseName}`] : []),
+        `session suffix: -${hash}`,
+        `project: ${project.name} (${project.path})`,
+        `db: ${dbPath}`,
+      ].join("\n"),
   );
 
   const transport = new StdioServerTransport();

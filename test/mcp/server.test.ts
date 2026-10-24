@@ -207,6 +207,59 @@ describe("keijiban MCP server", () => {
     expect(noNameCall.body).toMatch(/identity: claude-code-[0-9a-f]{4}/);
   });
 
+  it("issue #13: tells a named caller its full identity once, and whoami shows name and suffix", async () => {
+    const client = await connect("claude-code");
+    const first = await client.call("bbs_list_threads", { name: "cc2-dryrun" });
+    expect(first.footer).toMatch(/^🪪 you are cc2-dryrun-([0-9a-f]{4}) \("cc2-dryrun" \+ this session's suffix -\1\); others see this name\n📭 no new posts$/);
+    // only once per name per process
+    expect((await client.call("bbs_list_threads", { name: "cc2-dryrun" })).footer).toBe("📭 no new posts");
+    // a different name gets its own notice
+    expect((await client.call("bbs_list_threads", { name: "cc2-review" })).footer).toMatch(/^🪪 you are cc2-review-[0-9a-f]{4} /);
+
+    const who = await client.call("bbs_whoami", { name: "cc2-dryrun" });
+    const suffix = /session suffix: -([0-9a-f]{4})/.exec(who.body)![1]!;
+    expect(who.body).toContain(`identity: cc2-dryrun-${suffix}\nname: cc2-dryrun\nsession suffix: -${suffix}`);
+    // passing your own suffix is fine and doesn't double it
+    expect((await client.call("bbs_whoami", { name: `cc2-dryrun-${suffix}` })).body).toContain(`identity: cc2-dryrun-${suffix}\nname: cc2-dryrun\n`);
+    // no name: no name line, but the suffix is still shown
+    const anon = await client.call("bbs_whoami");
+    expect(anon.body).not.toMatch(/^name:/m);
+    expect(anon.body).toContain(`session suffix: -${suffix}`);
+  });
+
+  it("issue #13: rejects a name carrying another session's suffix, but not look-alike plain names", async () => {
+    const client = await connect("claude-code");
+    const who = await client.call("bbs_whoami", { name: "probe" });
+    const own = /session suffix: -([0-9a-f]{4})/.exec(who.body)![1]!;
+    const foreign = own === "1b5f" ? "2c6e" : "1b5f";
+    const { board, ctx } = humanBoard();
+    board.touchSession(ctx.projectId, foreign);
+
+    const stolen = await client.call("bbs_new_thread", { title: "x", body: "y", name: `cc2-dryrun-${foreign}` });
+    expect(stolen.isError).toBe(true);
+    expect(stolen.body).toContain(`Error BAD_INPUT: name "cc2-dryrun-${foreign}" ends in another session's suffix (-${foreign})`);
+    expect(stolen.body).toContain(`Pass your base name ("cc2-dryrun")`);
+    expect(stolen.body).toContain(`(you would be cc2-dryrun-${own})`);
+    expect(stolen.footer).toBe("📭 no new posts");
+    // nothing was written and the stolen identity was never recorded
+    expect(board.listThreads(ctx)).toHaveLength(0);
+
+    // a hex-looking ending that isn't a known session is just part of the name
+    const plain = await client.call("bbs_whoami", { name: "fix-cafe" });
+    expect(plain.isError).toBe(false);
+    expect(plain.body).toContain(`identity: fix-cafe-${own}`);
+  });
+
+  it("issue #13: footer flags unread posts that mention your base name", async () => {
+    const orch = await connect("claude-code");
+    await orch.call("bbs_new_thread", { title: "【割り当て】", body: "【割り当て】cc2-dryrun: take #13", name: "cc-orchestrator" });
+    const worker = await connect("claude-code");
+    const res = await worker.call("bbs_list_threads", { name: "cc2-dryrun" });
+    expect(res.footer.split("\n").pop()).toBe("📣 you're mentioned in #1"); // listing clears "new thread" (#8); the mention stays until read
+    await worker.call("bbs_read_thread", { thread_id: 1, name: "cc2-dryrun" });
+    expect((await worker.call("bbs_whoami", { name: "cc2-dryrun" })).footer).toBe("📭 no new posts");
+  });
+
   it("flags human replies", async () => {
     const a = await connect("claude-code");
     await a.call("bbs_new_thread", { title: "Need a decision", body: "Postgres or SQLite?" });

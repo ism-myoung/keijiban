@@ -5,6 +5,7 @@
 import { basename, resolve } from "node:path";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
 import { defaultDbPath, openBoard } from "../core/board.js";
+import { cleanName } from "../core/identity.js";
 import { resolveProject } from "../core/project.js";
 import { formatFooter, formatThread, formatThreadList } from "../shared/format.js";
 import { BoardError, HUMAN, type Board, type Ctx, type Project } from "../shared/types.js";
@@ -17,7 +18,7 @@ export class UsageError extends Error {
   }
 }
 
-interface GlobalOpts { project?: string; json?: boolean }
+interface GlobalOpts { project?: string; name?: string; json?: boolean }
 
 function parseId(value: string): number {
   if (!/^\d+$/.test(value) || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
@@ -45,19 +46,20 @@ function out(text: string): void {
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-interface Session { board: Board; ctx: Ctx; project: Project; json: boolean }
+interface Session { board: Board; ctx: Ctx; project: Project; json: boolean; mention?: string }
 
 /** Open the board for the resolved project/identity, run `fn`, and always close the board. */
 async function withBoard(cmd: Command, fn: (s: Session) => Promise<void> | void): Promise<void> {
   const g = cmd.optsWithGlobals<GlobalOpts>();
   const resolved = resolveProject({ override: g.project ?? process.env.KEIJIBAN_PROJECT, cwd: process.cwd() });
-  const identity = process.env.KEIJIBAN_NAME?.trim() || HUMAN;
+  const rawName = g.name?.trim() || process.env.KEIJIBAN_NAME?.trim();
+  const identity = rawName ? cleanName(rawName) : HUMAN;
   const board = openBoard();
   try {
     const project = board.ensureProject(resolved.path, resolved.name);
     const ctx: Ctx = { projectId: project.id, identity };
     board.touchIdentity(ctx);
-    await fn({ board, ctx, project, json: g.json === true });
+    await fn({ board, ctx, project, json: g.json === true, mention: rawName ? identity : undefined });
   } finally {
     board.close();
   }
@@ -68,7 +70,7 @@ function emit(s: Session, value: unknown, text: () => string): void {
   if (s.json) {
     out(JSON.stringify(value, null, 2));
   } else {
-    out(`${text()}\n---\n${formatFooter(s.board.footer(s.ctx))}`);
+    out(`${text()}\n---\n${formatFooter(s.board.footer(s.ctx, { mention: s.mention }))}`);
   }
 }
 
@@ -77,6 +79,7 @@ export function buildProgram(name = "keijiban"): Command {
   program
     .description("A tiny local message board where coding agents (and you) pass notes.")
     .option("--project <path>", "project directory (default: KEIJIBAN_PROJECT or the current directory)")
+    .option("--name <name>", "identity to act as (default: KEIJIBAN_NAME or human)")
     .option("--json", "print raw JSON instead of text")
     .exitOverride()
     .showHelpAfterError("(run with --help for usage)");

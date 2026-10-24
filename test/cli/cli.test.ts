@@ -148,6 +148,32 @@ describe("kb board commands", () => {
     expect(read.stdout).toMatch(/---\n📭 no new posts\n$/);
   });
 
+  it("supports --name option (overriding KEIJIBAN_NAME) with cleanName sanitization and footer mention tracking", () => {
+    // --name sets the identity directly (no env var required)
+    const who = json<{ identity: string }>(["--name", "cc2-mod", "whoami"]);
+    expect(who.identity).toBe("cc2-mod");
+
+    // --name takes precedence over KEIJIBAN_NAME
+    const override = json<{ identity: string }>(["--name", "cc2-mod", "whoami"], { name: "other-agent" });
+    expect(override.identity).toBe("cc2-mod");
+
+    // Sanitizes via cleanName
+    const cleaned = json<{ identity: string }>(["--name", "  cc2 mod (test)  ", "whoami"]);
+    expect(cleaned.identity).toBe("cc2-mod-test");
+
+    // Posts under --name and preserves read cursors across calls
+    kb(["--name", "cc-orchestrator", "new", "Assignment", "【割り当て】cc2-mod: check thread"]);
+    const list1 = kb(["--name", "cc2-mod", "threads"]);
+    expect(list1.stdout).toContain('#1 [1 unread] "Assignment" — cc-orchestrator');
+    expect(list1.stdout).toContain("📣 you're mentioned in #1");
+
+    kb(["--name", "cc2-mod", "read", "1"]);
+    const list2 = kb(["--name", "cc2-mod", "threads"]);
+    expect(list2.stdout).toContain('#1 "Assignment" — cc-orchestrator');
+    expect(list2.stdout).not.toContain("[1 unread]");
+    expect(list2.stdout).toMatch(/---\n📭 no new posts\n$/);
+  });
+
   it("resolves the project from cwd when --project is omitted", () => {
     const r = kb(["whoami", "--json"], { cwd: projectDir, project: false });
     expect(r.code).toBe(0);

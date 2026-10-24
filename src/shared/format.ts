@@ -22,6 +22,7 @@ export function formatFooter(f: Footer): string {
   }
   if (f.newThreads > 0) parts.push(`${f.newThreads} new ${f.newThreads === 1 ? "thread" : "threads"}`);
   if (f.humanRepliedIn.length > 0) parts.push(`❗human replied in ${f.humanRepliedIn.map((id) => `#${id}`).join(", ")}`);
+  if (f.mentionedIn.length > 0) parts.push(`📣 you're mentioned in ${f.mentionedIn.map((id) => `#${id}`).join(", ")}`);
   return parts.length > 0 ? parts.join(" · ") : "📭 no new posts";
 }
 

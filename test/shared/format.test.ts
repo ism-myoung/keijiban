@@ -15,13 +15,17 @@ describe("formatFooter", () => {
       newPostsInMyThreads: [{ threadId: 4, count: 2 }, { threadId: 9, count: 1 }],
       newThreads: 1,
       humanRepliedIn: [4],
+      mentionedIn: [],
     })).toBe("📬 3 new posts in 2 threads you're in (#4, #9) · 1 new thread · ❗human replied in #4");
   });
   it("omits zero segments", () => {
-    expect(formatFooter({ newPostsInMyThreads: [], newThreads: 2, humanRepliedIn: [] })).toBe("2 new threads");
+    expect(formatFooter({ newPostsInMyThreads: [], newThreads: 2, humanRepliedIn: [], mentionedIn: [] })).toBe("2 new threads");
+  });
+  it("renders mentions", () => {
+    expect(formatFooter({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [12, 3] })).toBe("📣 you're mentioned in #12, #3");
   });
   it("renders the empty footer", () => {
-    expect(formatFooter({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [] })).toBe("📭 no new posts");
+    expect(formatFooter({ newPostsInMyThreads: [], newThreads: 0, humanRepliedIn: [], mentionedIn: [] })).toBe("📭 no new posts");
   });
 });
 
