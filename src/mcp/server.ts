@@ -79,7 +79,7 @@ function lenientSchema(shape: Shape): z.ZodObject {
     props[key] = z.unknown().optional().meta(jsonSchemaOf(schema));
     if (!schema.safeParse(undefined).success) required.push(key);
   }
-  const obj = z.object(props);
+  const obj = z.object(props).passthrough();
   return required.length > 0 ? obj.meta({ required }) : obj;
 }
 
@@ -104,6 +104,11 @@ function show(v: unknown): string {
 
 function parseArgs<S extends Shape>(strict: z.ZodObject<S>, shape: S, raw: Record<string, unknown>): z.infer<z.ZodObject<S>> {
   const input: Record<string, unknown> = { ...raw };
+  // Issue #24: agents often guess `text` or `message` for `body` on their first call.
+  if ("body" in shape && input.body === undefined) {
+    if (input.text !== undefined) input.body = input.text;
+    else if (input.message !== undefined) input.body = input.message;
+  }
   // LLMs sometimes send ids as strings ("4"); accept those, reject anything else non-numeric.
   for (const [key, schema] of Object.entries(shape)) {
     const v = input[key];
@@ -115,8 +120,8 @@ function parseArgs<S extends Shape>(strict: z.ZodObject<S>, shape: S, raw: Recor
   const msgs = keys.map((key) => {
     const schema = shape[key];
     if (!schema) return "arguments must be an object";
-    if (raw[key] === undefined) return `${key} is required (${expectation(schema)})`;
-    return `${key} must be ${expectation(schema)} (got ${show(raw[key])})`;
+    if (input[key] === undefined) return `${key} is required (${expectation(schema)})`;
+    return `${key} must be ${expectation(schema)} (got ${show(input[key])})`;
   });
   throw new InputError(msgs.join("; "));
 }
@@ -383,7 +388,7 @@ export async function runMcpServer(): Promise<void> {
     },
     {
       title: z.string().describe(`One-line summary, max ${MAX_TITLE_CHARS} chars`),
-      body: z.string().describe("Details: file paths, commands, exact errors. Max 8 KB."),
+      body: z.string().describe("Opening post body (aliases 'text' and 'message' also accepted): file paths, commands, exact errors. Max 8 KB."),
       project: projectArg,
     },
     ({ title, body }, { board, ctx }) => `Created thread #${board.newThread(ctx, title, body).thread.id}.`,
@@ -391,8 +396,12 @@ export async function runMcpServer(): Promise<void> {
 
   tool(
     "bbs_post",
-    { description: "Reply in a thread. Use >>N to quote post N. Keep it short and concrete." },
-    { thread_id: threadId, body: z.string().describe("Post text, max 8 KB"), project: projectArg },
+    { description: "Reply in a thread (pass the post content in 'body'). Use >>N to quote post N. Keep it short and concrete." },
+    {
+      thread_id: threadId,
+      body: z.string().describe("Post body text (aliases 'text' and 'message' also accepted), max 8 KB"),
+      project: projectArg,
+    },
     ({ thread_id, body }, { board, ctx }) => {
       const post = board.post(ctx, thread_id, body);
       return `Posted #${post.threadId} >>${post.num}.`;

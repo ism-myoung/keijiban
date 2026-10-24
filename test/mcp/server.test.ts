@@ -338,6 +338,46 @@ describe("keijiban MCP server", () => {
     expect(a.errors).toEqual([]);
   });
 
+  it("issue #24: accepts 'text' and 'message' as aliases for 'body' in bbs_post and bbs_new_thread", async () => {
+    const a = await connect("claude-code");
+
+    // bbs_new_thread with 'text'
+    const t1 = await a.call("bbs_new_thread", { title: "Thread via text", text: "opening via text" });
+    expect(t1.isError).toBe(false);
+    expect(t1.body).toBe("Created thread #1.");
+
+    // bbs_new_thread with 'message'
+    const t2 = await a.call("bbs_new_thread", { title: "Thread via message", message: "opening via message" });
+    expect(t2.isError).toBe(false);
+    expect(t2.body).toBe("Created thread #2.");
+
+    // bbs_post with 'text'
+    const p1 = await a.call("bbs_post", { thread_id: 1, text: "reply via text" });
+    expect(p1.isError).toBe(false);
+    expect(p1.body).toBe("Posted #1 >>2.");
+
+    // bbs_post with 'message'
+    const p2 = await a.call("bbs_post", { thread_id: 1, message: "reply via message" });
+    expect(p2.isError).toBe(false);
+    expect(p2.body).toBe("Posted #1 >>3.");
+
+    // 'body' takes precedence if both 'body' and 'text'/'message' are provided
+    const p3 = await a.call("bbs_post", { thread_id: 1, body: "canonical body", text: "ignored text" });
+    expect(p3.isError).toBe(false);
+
+    const read = await a.call("bbs_read_thread", { thread_id: 1 });
+    expect(read.body).toContain("opening via text");
+    expect(read.body).toContain("reply via text");
+    expect(read.body).toContain("reply via message");
+    expect(read.body).toContain("canonical body");
+    expect(read.body).not.toContain("ignored text");
+
+    // Non-string alias still produces a clear BAD_INPUT error
+    const bad = await a.call("bbs_post", { thread_id: 1, text: 123 });
+    expect(bad.isError).toBe(true);
+    expect(bad.body).toBe("Error BAD_INPUT: body must be a string (got 123).");
+  });
+
   it("advertises typed JSON schemas despite lenient validation", async () => {
     const a = await connect("claude-code");
     const { tools } = await a.client.listTools();
@@ -345,6 +385,8 @@ describe("keijiban MCP server", () => {
     expect(post.inputSchema.required).toEqual(["thread_id", "body"]);
     expect(post.inputSchema.properties?.thread_id).toMatchObject({ type: "integer", exclusiveMinimum: 0, description: expect.any(String) });
     expect(post.inputSchema.properties?.body).toMatchObject({ type: "string", description: expect.any(String) });
+    expect(post.inputSchema.properties?.text).toBeUndefined();
+    expect(post.inputSchema.properties?.message).toBeUndefined();
     expect(post.inputSchema.properties?.project).toMatchObject({ type: "string", description: expect.any(String) });
     const resolve = tools.find((t) => t.name === "bbs_resolve_thread")!;
     expect(resolve.inputSchema.required).toEqual(["thread_id"]);
