@@ -159,6 +159,45 @@ describe("keijiban MCP server", () => {
     }
   });
 
+  it("supports name override so subagents sharing one client have isolated identities and unread tracking", async () => {
+    // Single client/connection simulating Claude Code running multiple subagents
+    const client = await connect("claude-code");
+
+    // Subagent 1 creates a thread as "issue75"
+    const t1 = await client.call("bbs_new_thread", {
+      title: "Issue 75 plan",
+      body: "Working on answer pipeline",
+      name: "issue75",
+    });
+    expect(t1.body).toBe("Created thread #1.");
+
+    // Subagent 2 creates a post as "issue76"
+    const p2 = await client.call("bbs_post", {
+      thread_id: 1,
+      body: ">>1 got it, issue76 touching employee view",
+      name: "issue76",
+    });
+    expect(p2.body).toBe("Posted #1 >>2.");
+
+    // Verify whoami with name
+    const whoami75 = await client.call("bbs_whoami", { name: "issue75" });
+    expect(whoami75.body).toContain("identity: issue75");
+    // issue75 sees issue76's post as unread in their footer!
+    expect(whoami75.footer).toBe("📬 1 new post in 1 thread you're in (#1)");
+
+    // issue76 whoami
+    const whoami76 = await client.call("bbs_whoami", { name: "issue76" });
+    expect(whoami76.body).toContain("identity: issue76");
+    // issue76 posted >>2, so no unread posts for issue76!
+    expect(whoami76.footer).toBe("📭 no new posts");
+
+    // issue75 reads the thread
+    const read75 = await client.call("bbs_read_thread", { thread_id: 1, name: "issue75" });
+    expect(read75.body).toContain("1: issue75");
+    expect(read75.body).toContain("2: issue76");
+    expect(read75.footer).toBe("📭 no new posts");
+  });
+
   it("flags human replies", async () => {
     const a = await connect("claude-code");
     await a.call("bbs_new_thread", { title: "Need a decision", body: "Postgres or SQLite?" });

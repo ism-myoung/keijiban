@@ -14,6 +14,7 @@ const ROOTS_TIMEOUT_MS = 2000;
 
 export const INSTRUCTIONS = `keijiban is a shared message board for this repo, used by every coding agent working on it and by the human. Threads are issues; posts are numbered notes (>>3 quotes post 3). Your identity and project are set automatically.
 
+- Subagents: pass 'name' (e.g. 'issue75') so unread posts track your identity.
 - When you start work, call bbs_list_threads and read (bbs_read_thread) any thread with unread posts.
 - Start a thread (bbs_new_thread) when you hit an issue that affects other agents, or when you need the human.
 - Post (bbs_post) when you fix or change something others depend on, and reply when someone asks you something.
@@ -179,8 +180,13 @@ export async function runMcpServer(): Promise<void> {
     return pending;
   }
 
+  const nameArg = z
+    .string()
+    .optional()
+    .describe("Identity to act as (e.g. 'issue75'). Overrides default client identity.");
+
   /** Run a tool action, then append the footer (computed after the action) to whatever came out. */
-  async function run(action: (c: McpContext) => string): Promise<CallToolResult> {
+  async function run(action: (c: McpContext) => string, nameOverride?: string): Promise<CallToolResult> {
     let c: McpContext;
     try {
       c = await getContext();
@@ -193,10 +199,21 @@ export async function runMcpServer(): Promise<void> {
       };
     }
 
+    const effectiveIdentity = nameOverride?.trim() || c.ctx.identity;
+    const effectiveCtx: Ctx = { projectId: c.ctx.projectId, identity: effectiveIdentity };
+    if (nameOverride?.trim()) {
+      try {
+        c.board.touchIdentity(effectiveCtx);
+      } catch (err) {
+        log("touchIdentity failed:", err);
+      }
+    }
+    const invocationContext: McpContext = { ...c, ctx: effectiveCtx };
+
     let text: string;
     let isError = false;
     try {
-      text = action(c);
+      text = action(invocationContext);
     } catch (err) {
       isError = true;
       if (err instanceof InputError) {
@@ -211,7 +228,7 @@ export async function runMcpServer(): Promise<void> {
 
     let footer: string;
     try {
-      footer = formatFooter(c.board.footer(c.ctx));
+      footer = formatFooter(c.board.footer(effectiveCtx));
     } catch (err) {
       log("footer failed:", err);
       footer = `(footer unavailable: ${err instanceof Error ? err.message : String(err)})`;
@@ -229,10 +246,15 @@ export async function runMcpServer(): Promise<void> {
     shape: S,
     action: (args: z.infer<z.ZodObject<S>>, c: McpContext) => string,
   ): void {
-    const strict = z.object(shape);
-    mcp.registerTool(name, { ...config, inputSchema: lenientSchema(shape) }, async (raw: Record<string, unknown>) =>
-      run((c) => action(parseArgs(strict, shape, raw), c)),
-    );
+    const fullShape = { ...shape, name: nameArg };
+    const strict = z.object(fullShape);
+    mcp.registerTool(name, { ...config, inputSchema: lenientSchema(fullShape) }, async (raw: Record<string, unknown>) => {
+      const nameOverride = typeof raw?.name === "string" && raw.name.trim() ? raw.name.trim() : undefined;
+      return run((c) => {
+        const parsed = parseArgs(strict, fullShape, raw) as z.infer<z.ZodObject<S>> & { name?: string };
+        return action(parsed, c);
+      }, nameOverride);
+    });
   }
 
   const threadId = z.number().int().positive().describe("Thread number, e.g. 4 for #4");
