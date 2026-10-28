@@ -1,0 +1,352 @@
+import { describe, expect, it } from "vitest";
+import {
+  parseBlocks,
+  parseDelimiterCell,
+  parseDelimiterRow,
+  splitTableCells,
+  tokenize,
+  tokenizeLine,
+  type TableBlock,
+  type TextBlock,
+} from "../../web/src/lib/body.js";
+
+describe("splitTableCells", () => {
+  it("splits simple cells with outer pipes", () => {
+    expect(splitTableCells("| Issue | Agent | Worktree | State |")).toEqual([
+      "Issue",
+      "Agent",
+      "Worktree",
+      "State",
+    ]);
+  });
+
+  it("splits cells without outer pipes", () => {
+    expect(splitTableCells("Issue | Agent | Worktree | State")).toEqual([
+      "Issue",
+      "Agent",
+      "Worktree",
+      "State",
+    ]);
+  });
+
+  it("handles empty cells", () => {
+    expect(splitTableCells("| a | | c |")).toEqual(["a", "", "c"]);
+  });
+
+  it("handles escaped pipes inside cells", () => {
+    expect(splitTableCells("| a \\| b | c |")).toEqual(["a | b", "c"]);
+  });
+
+  it("preserves pipes inside inline code spans", () => {
+    expect(
+      splitTableCells(
+        "| task | `where('revokedAt','==',null)` query | `cat file | grep x` |",
+      ),
+    ).toEqual([
+      "task",
+      "`where('revokedAt','==',null)` query",
+      "`cat file | grep x`",
+    ]);
+  });
+});
+
+describe("parseDelimiterCell", () => {
+  it("identifies alignments", () => {
+    expect(parseDelimiterCell("---")).toBe("none");
+    expect(parseDelimiterCell(":---")).toBe("left");
+    expect(parseDelimiterCell(":---:")).toBe("center");
+    expect(parseDelimiterCell("---:")).toBe("right");
+    expect(parseDelimiterCell(":-:")).toBe("center");
+    expect(parseDelimiterCell("- - -")).toBe("none");
+  });
+
+  it("rejects invalid cells", () => {
+    expect(parseDelimiterCell("abc")).toBeNull();
+    expect(parseDelimiterCell(":::")).toBeNull();
+    expect(parseDelimiterCell("")).toBeNull();
+    expect(parseDelimiterCell(":--a:")).toBeNull();
+  });
+});
+
+describe("parseDelimiterRow", () => {
+  it("parses valid row", () => {
+    expect(parseDelimiterRow(["---", ":---", ":---:", "---:"])).toEqual([
+      "none",
+      "left",
+      "center",
+      "right",
+    ]);
+  });
+
+  it("returns null if any cell is invalid", () => {
+    expect(parseDelimiterRow(["---", "invalid"])).toBeNull();
+  });
+});
+
+describe("parseBlocks", () => {
+  it("parses pure text as a single TextBlock", () => {
+    const body = "Line 1\n> greentext\nLine 3 >>2";
+    const blocks = parseBlocks(body);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.kind).toBe("text");
+    const textBlock = blocks[0] as TextBlock;
+    expect(textBlock.lines).toHaveLength(3);
+    expect(textBlock.lines[1]?.greentext).toBe(true);
+    expect(textBlock.lines[2]?.tokens[1]).toEqual({
+      kind: "quote",
+      text: ">>2",
+      num: 2,
+    });
+  });
+
+  it("parses thread 39 post 1 with table and surrounding text", () => {
+    const post = `Round 3 (milestone 57), started 2026-10-26. Round thread opened mid-round after the protocol change.
+
+| Issue | Agent | Worktree | State |
+|---|---|---|---|
+| #3625 project detail modal header | m57-3625-task | ../buildKarte-wt/issue3625 | Done, staged. Harvested to .issue/milestone57/3625/ |
+| #3627 + #3628 login history (one PR) | m57-3627-task | ../buildKarte-wt/issue3627 | Follow-up running: session cards get their own \`where('revokedAt','==',null)\` query; table keeps latest 20 |
+
+Overlaps: none between the two tasks. Earlier thread #38 (#3627 useLogin sign-out before re-login; independent of #3786) is resolved and recorded in the status table.`;
+
+    const blocks = parseBlocks(post);
+    expect(blocks).toHaveLength(3);
+
+    expect(blocks[0]?.kind).toBe("text");
+    const intro = blocks[0] as TextBlock;
+    expect(intro.lines).toHaveLength(1);
+    expect(intro.lines[0]?.tokens[0]?.text).toContain("Round 3 (milestone 57)");
+
+    expect(blocks[1]?.kind).toBe("table");
+    const table = blocks[1] as TableBlock;
+    expect(table.headers).toHaveLength(4);
+    expect(table.headers.map((h) => h.tokens[0]?.text)).toEqual([
+      "Issue",
+      "Agent",
+      "Worktree",
+      "State",
+    ]);
+    expect(table.aligns).toEqual(["none", "none", "none", "none"]);
+    expect(table.rows).toHaveLength(2);
+    expect(table.rows[0]?.[0]?.tokens[0]?.text).toBe(
+      "#3625 project detail modal header",
+    );
+    expect(table.rows[0]?.[1]?.tokens[0]?.text).toBe("m57-3625-task");
+    // Verify inline code token in row 1, col 3
+    const cellTokens = table.rows[1]?.[3]?.tokens;
+    expect(cellTokens).toBeDefined();
+    expect(cellTokens?.some((t) => t.kind === "code" && t.text === "where('revokedAt','==',null)")).toBe(true);
+
+    expect(blocks[2]?.kind).toBe("text");
+    const outro = blocks[2] as TextBlock;
+    expect(outro.lines).toHaveLength(1);
+    expect(outro.lines[0]?.tokens[0]?.text).toContain("Overlaps: none");
+  });
+
+  it("parses thread 39 post 3 table", () => {
+    const post = `Harvest record (orchestrator), round 3 closed on the agent side.
+
+| Issue | Saved | Status |
+|---|---|---|
+| #3625 | .issue/milestone57/3625/report.md, pr-body.md, screenshots/ | Done, staged. Fix only in BigModal.vue; seed project-dev-long-header; max widths chosen by agent |
+| #3627 + #3628 | .issue/milestone57/3627/report.md, pr-body.md, screenshots/ | Done, staged. Table latest 20; cards own \`revokedAt == null\` query; re-login signs out previous session |
+
+Status table in orchestrator.md updated.`;
+
+    const blocks = parseBlocks(post);
+    expect(blocks).toHaveLength(3);
+    const table = blocks[1] as TableBlock;
+    expect(table.headers).toHaveLength(3);
+    expect(table.rows).toHaveLength(2);
+  });
+
+  it("handles tables with alignments", () => {
+    const post = `| Left | Center | Right |
+| :--- | :---: | ---: |
+| L | C | R |`;
+
+    const blocks = parseBlocks(post);
+    expect(blocks).toHaveLength(1);
+    const table = blocks[0] as TableBlock;
+    expect(table.aligns).toEqual(["left", "center", "right"]);
+    expect(table.rows[0]?.[0]?.tokens[0]?.text).toBe("L");
+    expect(table.rows[0]?.[1]?.tokens[0]?.text).toBe("C");
+    expect(table.rows[0]?.[2]?.tokens[0]?.text).toBe("R");
+  });
+
+  it("handles links and quotes inside table cells", () => {
+    const post = `| Ref | Link |
+| --- | --- |
+| >>42 | https://example.com |`;
+
+    const blocks = parseBlocks(post);
+    const table = blocks[0] as TableBlock;
+    expect(table.rows[0]?.[0]?.tokens[0]).toEqual({
+      kind: "quote",
+      text: ">>42",
+      num: 42,
+    });
+    expect(table.rows[0]?.[1]?.tokens[0]).toEqual({
+      kind: "url",
+      text: "https://example.com",
+      href: "https://example.com/",
+    });
+  });
+
+  it("does not treat normal pipe lines without delimiters as tables", () => {
+    const body = "echo foo | grep bar\nls -l | wc -l";
+    const blocks = parseBlocks(body);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.kind).toBe("text");
+  });
+
+  it("handles empty body", () => {
+    const blocks = parseBlocks("");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.kind).toBe("text");
+  });
+
+  it("maintains backwards compatibility with tokenize", () => {
+    const body = "foo\nbar";
+    const lines = tokenize(body);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]?.tokens[0]?.text).toBe("foo");
+    expect(lines[1]?.tokens[0]?.text).toBe("bar");
+  });
+
+  it("parses thread 42 post 1 with bold markdown", () => {
+    const post = `**TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header**
+**Setup:** Kojima test env, log in as ORB admin. Make a CSV from the latest template with one made-up extra column.
+- **S01** Open 「顧客データインポート」 → the import screen shows.
+- **S02** Pick the CSV, press 「インポート」 → error containing 「規定外のヘッダーがあります:」.
+- **S03** Close the result, reopen the customer list → no customer was added.
+- **S04** Open the import screen again → you can retry, and the old file isn't auto-submitted.
+- **Fail if:** the import succeeds, or customers appear.`;
+
+    const blocks = parseBlocks(post);
+    expect(blocks).toHaveLength(1);
+    const textBlock = blocks[0] as TextBlock;
+    expect(textBlock.lines).toHaveLength(7);
+
+    expect(textBlock.lines[0]?.tokens).toEqual([
+      {
+        kind: "bold",
+        text: "TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header",
+        tokens: [
+          {
+            kind: "text",
+            text: "TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header",
+          },
+        ],
+      },
+    ]);
+
+    expect(textBlock.lines[1]?.tokens[0]).toEqual({
+      kind: "bold",
+      text: "Setup:",
+      tokens: [{ kind: "text", text: "Setup:" }],
+    });
+    expect(textBlock.lines[1]?.tokens[1]?.text).toContain(" Kojima test env");
+
+    expect(textBlock.lines[2]?.tokens).toEqual([
+      { kind: "text", text: "- " },
+      {
+        kind: "bold",
+        text: "S01",
+        tokens: [{ kind: "text", text: "S01" }],
+      },
+      {
+        kind: "text",
+        text: " Open 「顧客データインポート」 → the import screen shows.",
+      },
+    ]);
+
+    expect(textBlock.lines[6]?.tokens).toEqual([
+      { kind: "text", text: "- " },
+      {
+        kind: "bold",
+        text: "Fail if:",
+        tokens: [{ kind: "text", text: "Fail if:" }],
+      },
+      {
+        kind: "text",
+        text: " the import succeeds, or customers appear.",
+      },
+    ]);
+  });
+
+  it("supports inline code, quotes, and URLs inside bold spans", () => {
+    const tokens = tokenizeLine(
+      "- **Round Threads (`[m57-p2 round <n>] Coordination & Tasks`)**: see **>>42 and https://example.com**",
+    );
+    expect(tokens).toEqual([
+      { kind: "text", text: "- " },
+      {
+        kind: "bold",
+        text: "Round Threads (`[m57-p2 round <n>] Coordination & Tasks`)",
+        tokens: [
+          { kind: "text", text: "Round Threads (" },
+          { kind: "code", text: "[m57-p2 round <n>] Coordination & Tasks" },
+          { kind: "text", text: ")" },
+        ],
+      },
+      { kind: "text", text: ": see " },
+      {
+        kind: "bold",
+        text: ">>42 and https://example.com",
+        tokens: [
+          { kind: "quote", text: ">>42", num: 42 },
+          { kind: "text", text: " and " },
+          {
+            kind: "url",
+            text: "https://example.com",
+            href: "https://example.com/",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("does not treat globs, code spans with **, or unclosed ** as bold", () => {
+    expect(
+      tokenizeLine(
+        "sandbox error: /Users/markyoung/buildKarte/**: globs not supported.",
+      ),
+    ).toEqual([
+      {
+        kind: "text",
+        text: "sandbox error: /Users/markyoung/buildKarte/**: globs not supported.",
+      },
+    ]);
+
+    expect(
+      tokenizeLine("「…/buildKarte/**」と**太字**"),
+    ).toEqual([
+      { kind: "text", text: "「…/buildKarte/**」と" },
+      {
+        kind: "bold",
+        text: "太字",
+        tokens: [{ kind: "text", text: "太字" }],
+      },
+    ]);
+
+    expect(tokenizeLine("`foo ** bar` and **baz**")).toEqual([
+      { kind: "code", text: "foo ** bar" },
+      { kind: "text", text: " and " },
+      {
+        kind: "bold",
+        text: "baz",
+        tokens: [{ kind: "text", text: "baz" }],
+      },
+    ]);
+
+    expect(tokenizeLine("**unclosed and **actual bold**")).toEqual([
+      { kind: "text", text: "**unclosed and " },
+      {
+        kind: "bold",
+        text: "actual bold",
+        tokens: [{ kind: "text", text: "actual bold" }],
+      },
+    ]);
+  });
+});

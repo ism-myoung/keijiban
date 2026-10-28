@@ -5,7 +5,8 @@ export type Token =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
   | { kind: "url"; text: string; href: string }
-  | { kind: "quote"; text: string; num: number };
+  | { kind: "quote"; text: string; num: number }
+  | { kind: "bold"; text: string; tokens: Token[] };
 
 export interface Line {
   /** 2ch "greentext": a line starting with `>` that isn't a `>>N` anchor. */
@@ -13,7 +14,29 @@ export interface Line {
   tokens: Token[];
 }
 
-const TOKEN_RE = /`([^`\n]+)`|(https?:\/\/[^\s<>"`、。「」（）【】]+)|>>(\d{1,6})/gi;
+export type Align = "left" | "center" | "right" | "none";
+
+export interface TableCell {
+  tokens: Token[];
+}
+
+export interface TableBlock {
+  kind: "table";
+  headers: TableCell[];
+  aligns: Align[];
+  rows: TableCell[][];
+}
+
+export interface TextBlock {
+  kind: "text";
+  lines: Line[];
+}
+
+export type Block = TextBlock | TableBlock;
+
+const INLINE_TOKEN_RE = /`([^`\n]+)`|(https?:\/\/[^\s<>"`、。「」（）【】]+)|>>(\d{1,6})/gi;
+const TOKEN_RE =
+  /`([^`\n]+)`|(https?:\/\/[^\s<>"`、。「」（）【】]+)|>>(\d{1,6})|\*\*(?![\s*/:;,.!?)}\]」』）】、。])((?:`[^`\n]+`|`(?![^`\n]*`)|\*(?!\*)|[^*`\n])+?)(?<![\s*])\*\*/gi;
 const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
 const CLOSERS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 
@@ -48,7 +71,7 @@ export function safeHref(url: string): string | null {
   }
 }
 
-export function tokenizeLine(line: string): Token[] {
+function tokenizeWith(line: string, re: RegExp): Token[] {
   const out: Token[] = [];
   let last = 0;
   const pushText = (text: string): void => {
@@ -57,7 +80,7 @@ export function tokenizeLine(line: string): Token[] {
     if (prev?.kind === "text") prev.text += text;
     else out.push({ kind: "text", text });
   };
-  for (const m of line.matchAll(TOKEN_RE)) {
+  for (const m of line.matchAll(re)) {
     const start = m.index;
     if (m[1] !== undefined) {
       pushText(line.slice(last, start));
@@ -74,10 +97,241 @@ export function tokenizeLine(line: string): Token[] {
       pushText(line.slice(last, start));
       out.push({ kind: "quote", text: m[0], num: Number(m[3]) });
       last = start + m[0].length;
+    } else if (m[4] !== undefined) {
+      pushText(line.slice(last, start));
+      out.push({
+        kind: "bold",
+        text: m[4],
+        tokens: tokenizeWith(m[4], INLINE_TOKEN_RE),
+      });
+      last = start + m[0].length;
     }
   }
   pushText(line.slice(last));
   return out;
+}
+
+export function tokenizeLine(line: string): Token[] {
+  return tokenizeWith(line, TOKEN_RE);
+}
+
+/**
+ * Splits a markdown table row into cells, respecting inline code spans and escaped pipes.
+ */
+export function splitTableCells(line: string): string[] {
+  const trimmed = line.trim();
+  let str = trimmed;
+
+  // Strip leading pipe if present
+  if (str.startsWith("|")) {
+    str = str.slice(1);
+  }
+
+  // Strip trailing pipe if present and not escaped
+  if (str.endsWith("|")) {
+    let backslashes = 0;
+    for (let j = str.length - 2; j >= 0 && str[j] === "\\"; j--) {
+      backslashes++;
+    }
+    if (backslashes % 2 === 0) {
+      str = str.slice(0, -1);
+    }
+  }
+
+  const cells: string[] = [];
+  let current = "";
+  let inCode = false;
+  let codeDelimLen = 0;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+
+    if (ch === "`") {
+      let runLen = 1;
+      while (i + 1 < str.length && str[i + 1] === "`") {
+        runLen++;
+        i++;
+      }
+      if (!inCode) {
+        inCode = true;
+        codeDelimLen = runLen;
+      } else if (runLen === codeDelimLen) {
+        inCode = false;
+        codeDelimLen = 0;
+      }
+      current += "`".repeat(runLen);
+      continue;
+    }
+
+    if (!inCode && ch === "\\") {
+      if (i + 1 < str.length) {
+        if (str[i + 1] === "|") {
+          current += "|";
+          i++;
+          continue;
+        }
+        if (str[i + 1] === "\\") {
+          current += "\\";
+          i++;
+          continue;
+        }
+      }
+      current += "\\";
+      continue;
+    }
+
+    if (!inCode && ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+/**
+ * Validates a single cell in a markdown table delimiter row.
+ * Returns the alignment if valid, or null if invalid.
+ */
+export function parseDelimiterCell(cell: string): Align | null {
+  const trimmed = cell.trim();
+  const m = /^(:?)([\s-]*)(:?)$/.exec(trimmed);
+  if (!m) return null;
+  const dashes = (m[2] ?? "").replace(/\s+/g, "");
+  if (dashes.length === 0 || !/^-+$/.test(dashes)) return null;
+  const left = m[1] === ":";
+  const right = m[3] === ":";
+  if (left && right) return "center";
+  if (left) return "left";
+  if (right) return "right";
+  return "none";
+}
+
+/**
+ * Validates a full delimiter row.
+ */
+export function parseDelimiterRow(cells: string[]): Align[] | null {
+  if (cells.length === 0) return null;
+  const aligns: Align[] = [];
+  for (const cell of cells) {
+    const align = parseDelimiterCell(cell);
+    if (align === null) return null;
+    aligns.push(align);
+  }
+  return aligns;
+}
+
+/**
+ * Parses a post body into blocks (text and markdown tables).
+ */
+export function parseBlocks(body: string): Block[] {
+  const rawLines = body.split(/\r?\n/);
+  const blocks: Block[] = [];
+  let pendingLines: string[] = [];
+
+  const flushText = (): void => {
+    if (pendingLines.length === 0) return;
+    blocks.push({
+      kind: "text",
+      lines: pendingLines.map((line) => ({
+        greentext: line.startsWith(">") && !/^>>\d/.test(line),
+        tokens: tokenizeLine(line),
+      })),
+    });
+    pendingLines = [];
+  };
+
+  let i = 0;
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    if (line === undefined) {
+      i++;
+      continue;
+    }
+
+    const nextLine = rawLines[i + 1];
+
+    // Check if this could be the start of a table
+    if (nextLine !== undefined && line.includes("|") && nextLine.includes("|")) {
+      const headerCells = splitTableCells(line);
+      const delimCells = splitTableCells(nextLine);
+
+      if (headerCells.length > 0 && headerCells.length === delimCells.length) {
+        const aligns = parseDelimiterRow(delimCells);
+        if (aligns !== null) {
+          // Found a table!
+          // Trim at most one trailing blank line from pendingLines (as markdown block spacing)
+          const lastPending = pendingLines.at(-1);
+          if (lastPending !== undefined && lastPending.trim() === "") {
+            pendingLines.pop();
+          }
+          flushText();
+
+          const cols = headerCells.length;
+          const headers: TableCell[] = headerCells.map((c) => ({ tokens: tokenizeLine(c) }));
+          const rows: TableCell[][] = [];
+
+          let r = i + 2;
+          while (r < rawLines.length) {
+            const rowLine = rawLines[r];
+            if (rowLine === undefined || rowLine.trim() === "" || !rowLine.includes("|")) {
+              break;
+            }
+
+            // Check if this line is the start of another table (adjacent tables)
+            const lookahead = rawLines[r + 1];
+            if (lookahead !== undefined && lookahead.includes("|")) {
+              const nextDelim = splitTableCells(lookahead);
+              const nextHeader = splitTableCells(rowLine);
+              if (nextHeader.length > 0 && nextHeader.length === nextDelim.length && parseDelimiterRow(nextDelim) !== null) {
+                break;
+              }
+            }
+
+            const cells = splitTableCells(rowLine);
+            while (cells.length < cols) cells.push("");
+            const normalized = cells.slice(0, cols);
+            rows.push(normalized.map((c) => ({ tokens: tokenizeLine(c) })));
+            r++;
+          }
+
+          blocks.push({
+            kind: "table",
+            headers,
+            aligns,
+            rows,
+          });
+
+          // Skip at most one trailing blank line after the table (block separator)
+          const trailing = rawLines[r];
+          if (trailing !== undefined && trailing.trim() === "") {
+            r++;
+          }
+
+          i = r;
+          continue;
+        }
+      }
+    }
+
+    pendingLines.push(line);
+    i++;
+  }
+
+  flushText();
+
+  // If the body was completely empty, ensure at least one empty text block
+  if (blocks.length === 0) {
+    blocks.push({
+      kind: "text",
+      lines: [{ greentext: false, tokens: [] }],
+    });
+  }
+
+  return blocks;
 }
 
 export function tokenize(body: string): Line[] {
