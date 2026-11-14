@@ -32,7 +32,17 @@ export interface TextBlock {
   lines: Line[];
 }
 
-export type Block = TextBlock | TableBlock;
+export interface ListItem {
+  level: number;
+  tokens: Token[];
+}
+
+export interface ListBlock {
+  kind: "list";
+  items: ListItem[];
+}
+
+export type Block = TextBlock | TableBlock | ListBlock;
 
 const INLINE_TOKEN_RE = /`([^`\n]+)`|(https?:\/\/[^\s<>"`、。「」（）【】]+)|>>(\d{1,6})/gi;
 const TOKEN_RE =
@@ -225,7 +235,22 @@ export function parseDelimiterRow(cells: string[]): Align[] | null {
 }
 
 /**
- * Parses a post body into blocks (text and markdown tables).
+ * Parses a markdown bullet list line (`- item`, with optional leading indentation).
+ * Returns indentation level (1 level per 2 spaces) and item content, or null if not a bullet.
+ */
+export function parseBulletLine(line: string): { level: number; content: string } | null {
+  if (/^\s*(?:-\s*){3,}$/.test(line)) return null;
+  const m = /^([ \t]*)-\s+(\S.*)$/.exec(line);
+  if (!m) return null;
+  const indent = (m[1] ?? "").replace(/\t/g, "  ").length;
+  return {
+    level: Math.floor(indent / 2),
+    content: m[2] ?? "",
+  };
+}
+
+/**
+ * Parses a post body into blocks (text, markdown tables, and bullet lists).
  */
 export function parseBlocks(body: string): Block[] {
   const rawLines = body.split(/\r?\n/);
@@ -315,6 +340,47 @@ export function parseBlocks(body: string): Block[] {
           continue;
         }
       }
+    }
+
+    // Check if this is the start of a bullet list
+    const bullet = parseBulletLine(line);
+    if (bullet !== null) {
+      const lastPending = pendingLines.at(-1);
+      if (lastPending !== undefined && lastPending.trim() === "") {
+        pendingLines.pop();
+      }
+      flushText();
+
+      const items: ListItem[] = [
+        { level: bullet.level, tokens: tokenizeLine(bullet.content) },
+      ];
+
+      let r = i + 1;
+      while (r < rawLines.length) {
+        const itemLine = rawLines[r];
+        if (itemLine === undefined) break;
+        const nextBullet = parseBulletLine(itemLine);
+        if (nextBullet === null) break;
+        items.push({
+          level: nextBullet.level,
+          tokens: tokenizeLine(nextBullet.content),
+        });
+        r++;
+      }
+
+      blocks.push({
+        kind: "list",
+        items,
+      });
+
+      // Skip at most one trailing blank line after the list (block separator)
+      const trailing = rawLines[r];
+      if (trailing !== undefined && trailing.trim() === "") {
+        r++;
+      }
+
+      i = r;
+      continue;
     }
 
     pendingLines.push(line);

@@ -30,6 +30,12 @@
   {#each blocks as block}
     {#if block.kind === "text"}
       <div class="text-block">{#each block.lines as line, i}{#if i > 0}{"\n"}{/if}<span class:green={line.greentext}>{@render renderTokens(line.tokens)}</span>{/each}</div>
+    {:else if block.kind === "list"}
+      <ul class="list-block">
+        {#each block.items as item}
+          <li class:nested={item.level === 1} class:deep={item.level >= 2} style={item.level > 0 ? `margin-left: ${item.level * 1.5}em` : undefined}>{@render renderTokens(item.tokens)}</li>
+        {/each}
+      </ul>
     {:else if block.kind === "table"}
       <div class="table-wrap">
         <table>
@@ -66,6 +72,21 @@
   .text-block {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .list-block {
+    margin: 2px 0;
+    padding-left: 1.4em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .list-block li {
+    margin: 1px 0;
+  }
+  .list-block li.nested {
+    list-style-type: circle;
+  }
+  .list-block li.deep {
+    list-style-type: square;
   }
   .table-wrap {
     overflow-x: auto;

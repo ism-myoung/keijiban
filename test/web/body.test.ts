@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   parseBlocks,
+  parseBulletLine,
   parseDelimiterCell,
   parseDelimiterRow,
   splitTableCells,
   tokenize,
   tokenizeLine,
+  type ListBlock,
   type TableBlock,
   type TextBlock,
 } from "../../web/src/lib/body.js";
@@ -214,7 +216,7 @@ Status table in orchestrator.md updated.`;
     expect(lines[1]?.tokens[0]?.text).toBe("bar");
   });
 
-  it("parses thread 42 post 1 with bold markdown", () => {
+  it("parses thread 42 post 1 with bold markdown and bullet list", () => {
     const post = `**TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header**
 **Setup:** Kojima test env, log in as ORB admin. Make a CSV from the latest template with one made-up extra column.
 - **S01** Open 「顧客データインポート」 → the import screen shows.
@@ -224,9 +226,10 @@ Status table in orchestrator.md updated.`;
 - **Fail if:** the import succeeds, or customers appear.`;
 
     const blocks = parseBlocks(post);
-    expect(blocks).toHaveLength(1);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.kind).toBe("text");
     const textBlock = blocks[0] as TextBlock;
-    expect(textBlock.lines).toHaveLength(7);
+    expect(textBlock.lines).toHaveLength(2);
 
     expect(textBlock.lines[0]?.tokens).toEqual([
       {
@@ -248,30 +251,62 @@ Status table in orchestrator.md updated.`;
     });
     expect(textBlock.lines[1]?.tokens[1]?.text).toContain(" Kojima test env");
 
-    expect(textBlock.lines[2]?.tokens).toEqual([
-      { kind: "text", text: "- " },
-      {
-        kind: "bold",
-        text: "S01",
-        tokens: [{ kind: "text", text: "S01" }],
-      },
-      {
-        kind: "text",
-        text: " Open 「顧客データインポート」 → the import screen shows.",
-      },
-    ]);
+    expect(blocks[1]?.kind).toBe("list");
+    const listBlock = blocks[1] as ListBlock;
+    expect(listBlock.items).toHaveLength(5);
 
-    expect(textBlock.lines[6]?.tokens).toEqual([
-      { kind: "text", text: "- " },
-      {
-        kind: "bold",
-        text: "Fail if:",
-        tokens: [{ kind: "text", text: "Fail if:" }],
-      },
-      {
-        kind: "text",
-        text: " the import succeeds, or customers appear.",
-      },
+    expect(listBlock.items[0]).toEqual({
+      level: 0,
+      tokens: [
+        {
+          kind: "bold",
+          text: "S01",
+          tokens: [{ kind: "text", text: "S01" }],
+        },
+        {
+          kind: "text",
+          text: " Open 「顧客データインポート」 → the import screen shows.",
+        },
+      ],
+    });
+
+    expect(listBlock.items[4]).toEqual({
+      level: 0,
+      tokens: [
+        {
+          kind: "bold",
+          text: "Fail if:",
+          tokens: [{ kind: "text", text: "Fail if:" }],
+        },
+        {
+          kind: "text",
+          text: " the import succeeds, or customers appear.",
+        },
+      ],
+    });
+  });
+
+  it("parses nested bullet lists and rejects non-bullet dashes", () => {
+    expect(parseBulletLine("---")).toBeNull();
+    expect(parseBulletLine("- - -")).toBeNull();
+    expect(parseBulletLine("-")).toBeNull();
+    expect(parseBulletLine("--flag")).toBeNull();
+
+    const post = `## Status & Overview
+- **Documentation**:
+  - Phase 1 Archive: \`.issue/milestone57/orchestrator.md\`
+  - Phase 2 Orchestrator: \`.issue/milestone57-phase2/orchestrator.md\`
+    - Deep item`;
+
+    const blocks = parseBlocks(post);
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.kind).toBe("text");
+    expect(blocks[1]?.kind).toBe("list");
+    const list = blocks[1] as ListBlock;
+    expect(list.items.map((item) => item.level)).toEqual([0, 1, 1, 2]);
+    expect(list.items[1]?.tokens).toEqual([
+      { kind: "text", text: "Phase 1 Archive: " },
+      { kind: "code", text: ".issue/milestone57/orchestrator.md" },
     ]);
   });
 
