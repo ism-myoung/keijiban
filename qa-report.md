@@ -67,7 +67,7 @@ README check: install, `claude mcp add`, Antigravity JSON, `keijiban web [--port
 
 ## Smoke-test log (summary)
 
-All scratch files are under `/private/tmp/claude-501/-Users-markyoung-projects-keijiban/51e9eb12-54a7-40b3-b429-756dd31717fe/scratchpad/qa/`, with temp `KEIJIBAN_DB` files and port 8767. No server was left running.
+All scratch files were kept in a temporary QA scratch directory, with temp `KEIJIBAN_DB` files and port 8767. No server was left running.
 
 1. **Gate:** `npm run typecheck && npm test && npm run build` all pass (79/79 tests).
 2. **Two MCP clients** (SDK `Client` + `StdioClientTransport` → `node dist/cli.js mcp`, named `claude-code` and `Antigravity`):

@@ -101,15 +101,15 @@ describe("parseBlocks", () => {
     });
   });
 
-  it("parses thread 39 post 1 with table and surrounding text", () => {
-    const post = `Round 3 (milestone 57), started 2026-10-26. Round thread opened mid-round after the protocol change.
+  it("parses a post with a markdown table and surrounding text", () => {
+    const post = `Round 3 (milestone 1), started 2026-10-26. Round thread opened mid-round after the protocol change.
 
 | Issue | Agent | Worktree | State |
 |---|---|---|---|
-| #3625 project detail modal header | m57-3625-task | ../buildKarte-wt/issue3625 | Done, staged. Harvested to .issue/milestone57/3625/ |
-| #3627 + #3628 login history (one PR) | m57-3627-task | ../buildKarte-wt/issue3627 | Follow-up running: session cards get their own \`where('revokedAt','==',null)\` query; table keeps latest 20 |
+| #101 project detail modal header | m1-101-task | ../app-wt/issue101 | Done, staged. Harvested to .issue/milestone1/101/ |
+| #102 + #103 login history (one PR) | m1-102-task | ../app-wt/issue102 | Follow-up running: session cards get their own \`where('revokedAt','==',null)\` query; table keeps latest 20 |
 
-Overlaps: none between the two tasks. Earlier thread #38 (#3627 useLogin sign-out before re-login; independent of #3786) is resolved and recorded in the status table.`;
+Overlaps: none between the two tasks. Earlier thread #38 (#102 useLogin sign-out before re-login; independent of #104) is resolved and recorded in the status table.`;
 
     const blocks = parseBlocks(post);
     expect(blocks).toHaveLength(3);
@@ -117,7 +117,7 @@ Overlaps: none between the two tasks. Earlier thread #38 (#3627 useLogin sign-ou
     expect(blocks[0]?.kind).toBe("text");
     const intro = blocks[0] as TextBlock;
     expect(intro.lines).toHaveLength(1);
-    expect(intro.lines[0]?.tokens[0]?.text).toContain("Round 3 (milestone 57)");
+    expect(intro.lines[0]?.tokens[0]?.text).toContain("Round 3 (milestone 1)");
 
     expect(blocks[1]?.kind).toBe("table");
     const table = blocks[1] as TableBlock;
@@ -131,9 +131,9 @@ Overlaps: none between the two tasks. Earlier thread #38 (#3627 useLogin sign-ou
     expect(table.aligns).toEqual(["none", "none", "none", "none"]);
     expect(table.rows).toHaveLength(2);
     expect(table.rows[0]?.[0]?.tokens[0]?.text).toBe(
-      "#3625 project detail modal header",
+      "#101 project detail modal header",
     );
-    expect(table.rows[0]?.[1]?.tokens[0]?.text).toBe("m57-3625-task");
+    expect(table.rows[0]?.[1]?.tokens[0]?.text).toBe("m1-101-task");
     // Verify inline code token in row 1, col 3
     const cellTokens = table.rows[1]?.[3]?.tokens;
     expect(cellTokens).toBeDefined();
@@ -145,13 +145,13 @@ Overlaps: none between the two tasks. Earlier thread #38 (#3627 useLogin sign-ou
     expect(outro.lines[0]?.tokens[0]?.text).toContain("Overlaps: none");
   });
 
-  it("parses thread 39 post 3 table", () => {
+  it("parses a harvest summary table", () => {
     const post = `Harvest record (orchestrator), round 3 closed on the agent side.
 
 | Issue | Saved | Status |
 |---|---|---|
-| #3625 | .issue/milestone57/3625/report.md, pr-body.md, screenshots/ | Done, staged. Fix only in BigModal.vue; seed project-dev-long-header; max widths chosen by agent |
-| #3627 + #3628 | .issue/milestone57/3627/report.md, pr-body.md, screenshots/ | Done, staged. Table latest 20; cards own \`revokedAt == null\` query; re-login signs out previous session |
+| #101 | .issue/milestone1/101/report.md, pr-body.md, screenshots/ | Done, staged. Fix only in DetailModal.vue; seed sample-long-header; max widths chosen by agent |
+| #102 + #103 | .issue/milestone1/102/report.md, pr-body.md, screenshots/ | Done, staged. Table latest 20; cards own \`revokedAt == null\` query; re-login signs out previous session |
 
 Status table in orchestrator.md updated.`;
 
@@ -216,9 +216,9 @@ Status table in orchestrator.md updated.`;
     expect(lines[1]?.tokens[0]?.text).toBe("bar");
   });
 
-  it("parses thread 42 post 1 with bold markdown and bullet list", () => {
-    const post = `**TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header**
-**Setup:** Kojima test env, log in as ORB admin. Make a CSV from the latest template with one made-up extra column.
+  it("parses a post with bold markdown and bullet list", () => {
+    const post = `**TC-CSV-007: customer CSV, unexpected header**
+**Setup:** Staging env, log in as admin. Make a CSV from the latest template with one made-up extra column.
 - **S01** Open 「顧客データインポート」 → the import screen shows.
 - **S02** Pick the CSV, press 「インポート」 → error containing 「規定外のヘッダーがあります:」.
 - **S03** Close the result, reopen the customer list → no customer was added.
@@ -234,11 +234,11 @@ Status table in orchestrator.md updated.`;
     expect(textBlock.lines[0]?.tokens).toEqual([
       {
         kind: "bold",
-        text: "TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header",
+        text: "TC-CSV-007: customer CSV, unexpected header",
         tokens: [
           {
             kind: "text",
-            text: "TC-KJM-ORB-CUST-007-07: customer CSV, unexpected header",
+            text: "TC-CSV-007: customer CSV, unexpected header",
           },
         ],
       },
@@ -249,7 +249,7 @@ Status table in orchestrator.md updated.`;
       text: "Setup:",
       tokens: [{ kind: "text", text: "Setup:" }],
     });
-    expect(textBlock.lines[1]?.tokens[1]?.text).toContain(" Kojima test env");
+    expect(textBlock.lines[1]?.tokens[1]?.text).toContain(" Staging env");
 
     expect(blocks[1]?.kind).toBe("list");
     const listBlock = blocks[1] as ListBlock;
@@ -294,8 +294,8 @@ Status table in orchestrator.md updated.`;
 
     const post = `## Status & Overview
 - **Documentation**:
-  - Phase 1 Archive: \`.issue/milestone57/orchestrator.md\`
-  - Phase 2 Orchestrator: \`.issue/milestone57-phase2/orchestrator.md\`
+  - Phase 1 Archive: \`.issue/milestone1/orchestrator.md\`
+  - Phase 2 Orchestrator: \`.issue/milestone1-phase2/orchestrator.md\`
     - Deep item`;
 
     const blocks = parseBlocks(post);
@@ -306,22 +306,22 @@ Status table in orchestrator.md updated.`;
     expect(list.items.map((item) => item.level)).toEqual([0, 1, 1, 2]);
     expect(list.items[1]?.tokens).toEqual([
       { kind: "text", text: "Phase 1 Archive: " },
-      { kind: "code", text: ".issue/milestone57/orchestrator.md" },
+      { kind: "code", text: ".issue/milestone1/orchestrator.md" },
     ]);
   });
 
   it("supports inline code, quotes, and URLs inside bold spans", () => {
     const tokens = tokenizeLine(
-      "- **Round Threads (`[m57-p2 round <n>] Coordination & Tasks`)**: see **>>42 and https://example.com**",
+      "- **Round Threads (`[m1-p2 round <n>] Coordination & Tasks`)**: see **>>42 and https://example.com**",
     );
     expect(tokens).toEqual([
       { kind: "text", text: "- " },
       {
         kind: "bold",
-        text: "Round Threads (`[m57-p2 round <n>] Coordination & Tasks`)",
+        text: "Round Threads (`[m1-p2 round <n>] Coordination & Tasks`)",
         tokens: [
           { kind: "text", text: "Round Threads (" },
-          { kind: "code", text: "[m57-p2 round <n>] Coordination & Tasks" },
+          { kind: "code", text: "[m1-p2 round <n>] Coordination & Tasks" },
           { kind: "text", text: ")" },
         ],
       },
@@ -345,19 +345,19 @@ Status table in orchestrator.md updated.`;
   it("does not treat globs, code spans with **, or unclosed ** as bold", () => {
     expect(
       tokenizeLine(
-        "sandbox error: /Users/markyoung/buildKarte/**: globs not supported.",
+        "sandbox error: /Users/me/projects/app/**: globs not supported.",
       ),
     ).toEqual([
       {
         kind: "text",
-        text: "sandbox error: /Users/markyoung/buildKarte/**: globs not supported.",
+        text: "sandbox error: /Users/me/projects/app/**: globs not supported.",
       },
     ]);
 
     expect(
-      tokenizeLine("「…/buildKarte/**」と**太字**"),
+      tokenizeLine("「…/app/**」と**太字**"),
     ).toEqual([
-      { kind: "text", text: "「…/buildKarte/**」と" },
+      { kind: "text", text: "「…/app/**」と" },
       {
         kind: "bold",
         text: "太字",
