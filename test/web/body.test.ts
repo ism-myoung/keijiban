@@ -7,6 +7,7 @@ import {
   splitTableCells,
   tokenize,
   tokenizeLine,
+  type CodeBlock,
   type ListBlock,
   type TableBlock,
   type TextBlock,
@@ -340,6 +341,34 @@ Status table in orchestrator.md updated.`;
         ],
       },
     ]);
+  });
+
+  it("parses fenced code blocks verbatim", () => {
+    const post = "Try this:\n\n```ts\nconst x = **not bold** >>12 https://a.b\n| a | b |\n|---|---|\n- not a list\n```\n\nDone.";
+    const blocks = parseBlocks(post);
+    expect(blocks.map((b) => b.kind)).toEqual(["text", "codeblock", "text"]);
+    expect(blocks[1]).toEqual({
+      kind: "codeblock",
+      lang: "ts",
+      text: "const x = **not bold** >>12 https://a.b\n| a | b |\n|---|---|\n- not a list",
+    });
+    expect((blocks[0] as TextBlock).lines).toHaveLength(1);
+    expect((blocks[2] as TextBlock).lines).toHaveLength(1);
+  });
+
+  it("handles tilde fences, longer closers, inner shorter fences, and unclosed fences", () => {
+    expect(parseBlocks("~~~\na\n~~~~")).toEqual([{ kind: "codeblock", lang: "", text: "a" }]);
+    expect(parseBlocks("````md\n```\ninner\n```\n````")).toEqual([
+      { kind: "codeblock", lang: "md", text: "```\ninner\n```" },
+    ]);
+    const unclosed = parseBlocks("```\nline 1\n\nline 3");
+    expect(unclosed).toEqual([{ kind: "codeblock", lang: "", text: "line 1\n\nline 3" }]);
+    expect((parseBlocks("```\n```")[0] as CodeBlock).text).toBe("");
+  });
+
+  it("does not treat inline triple backticks as a fence", () => {
+    const blocks = parseBlocks("use ```foo``` here\n```js `x`");
+    expect(blocks.map((b) => b.kind)).toEqual(["text"]);
   });
 
   it("does not treat globs, code spans with **, or unclosed ** as bold", () => {

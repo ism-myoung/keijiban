@@ -42,7 +42,32 @@ export interface ListBlock {
   items: ListItem[];
 }
 
-export type Block = TextBlock | TableBlock | ListBlock;
+export interface CodeBlock {
+  kind: "codeblock";
+  /** Info string after the opening fence (e.g. `ts`), or "" if none. */
+  lang: string;
+  /** Raw contents, never tokenized. */
+  text: string;
+}
+
+export type Block = TextBlock | TableBlock | ListBlock | CodeBlock;
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+
+/**
+ * Parses a fenced code block opener (``` or ~~~, optional language).
+ */
+export function parseFenceOpen(line: string): { fence: string; lang: string } | null {
+  const m = FENCE_OPEN_RE.exec(line);
+  if (!m) return null;
+  return { fence: m[1] ?? "", lang: m[2] ?? "" };
+}
+
+function isFenceClose(line: string, fence: string): boolean {
+  const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+  const close = m?.[1];
+  return close !== undefined && close[0] === fence[0] && close.length >= fence.length;
+}
 
 const INLINE_TOKEN_RE = /`([^`\n]+)`|(https?:\/\/[^\s<>"`、。「」（）【】]+)|>>(\d{1,6})/gi;
 const TOKEN_RE =
@@ -250,7 +275,7 @@ export function parseBulletLine(line: string): { level: number; content: string 
 }
 
 /**
- * Parses a post body into blocks (text, markdown tables, and bullet lists).
+ * Parses a post body into blocks (text, fenced code, markdown tables, and bullet lists).
  */
 export function parseBlocks(body: string): Block[] {
   const rawLines = body.split(/\r?\n/);
@@ -274,6 +299,39 @@ export function parseBlocks(body: string): Block[] {
     const line = rawLines[i];
     if (line === undefined) {
       i++;
+      continue;
+    }
+
+    // Fenced code block. An unclosed fence runs to the end of the body.
+    const fence = parseFenceOpen(line);
+    if (fence !== null) {
+      const lastPending = pendingLines.at(-1);
+      if (lastPending !== undefined && lastPending.trim() === "") {
+        pendingLines.pop();
+      }
+      flushText();
+
+      const codeLines: string[] = [];
+      let r = i + 1;
+      while (r < rawLines.length) {
+        const codeLine = rawLines[r] ?? "";
+        if (isFenceClose(codeLine, fence.fence)) {
+          r++;
+          break;
+        }
+        codeLines.push(codeLine);
+        r++;
+      }
+
+      blocks.push({ kind: "codeblock", lang: fence.lang, text: codeLines.join("\n") });
+
+      // Skip at most one trailing blank line after the block (block separator)
+      const trailing = rawLines[r];
+      if (trailing !== undefined && trailing.trim() === "") {
+        r++;
+      }
+
+      i = r;
       continue;
     }
 
